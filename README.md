@@ -68,7 +68,9 @@ docker compose exec backend pytest -v
 
 ## 5. Checklist Para Quando o Equipamento Físico Chegar e a VPS For Provisionada
 
-1. **Provisionamento na Nuvem (VPS Ubuntu 24.04 + Domínio HTTPS):**
+> **Guia Completo de Deploy Automatizado na Hetzner Cloud + Escolha de Domínio:** veja **[deploy/HETZNER_DEPLOY.md](./deploy/HETZNER_DEPLOY.md)** (inclui `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/setup_hetzner.sh` e backup diário `deploy/backup_db.sh`).
+
+1. **Provisionamento na Nuvem (VPS Hetzner Ubuntu 24.04 + Domínio HTTPS):**
    - Copiar `.env.example` para `.env`, gerar `SECRET_KEY` forte (`openssl rand -hex 32`), trocar senhas do PostgreSQL e do usuário administrador.
    - Colocar Caddy ou Traefik/Nginx com Let's Encrypt na frente da porta `80/443` encaminhando para o serviço `frontend` (que já faz proxy reverso de `/api/` para o `backend`).
 2. **Integração do Leitor Físico RFID 125 kHz:**

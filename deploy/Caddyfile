@@ -1,0 +1,17 @@
+# Substitua {$PORTARIA_DOMAIN} pelo domínio/subdomínio escolhido
+# Exemplo 1 (subdomínio oficial gratuito): portaria.cooperativaeducacionalsarom.com
+# Exemplo 2 (domínio próprio Registro.br): portariasarom.com.br
+
+{$PORTARIA_DOMAIN:portaria.cooperativaeducacionalsarom.com} {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:3000
+}
