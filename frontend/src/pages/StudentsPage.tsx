@@ -1,142 +1,207 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Search,
   Upload,
   CreditCard,
-  Edit3,
-  Bell,
-  BellOff,
+  ChevronDown,
+  ChevronRight,
   Radio,
   Trash2,
-  UserPlus,
-  CheckCircle2,
-  AlertCircle,
+  X,
 } from 'lucide-react';
 import { apiRequest, formatTimeBR } from '../lib/api';
+import {
+  ALL_STANDARD_CLASSES,
+  SCHOOL_STAGES,
+  StageId,
+  getPedagogicalOrder,
+  inferStageForClass,
+} from '../lib/schoolClasses';
 import { Student, UnknownCardRead } from '../types';
 
 export function StudentsPage() {
   const [students, setStudents] = useState<Student[]>([]);
-  const [classes, setClasses] = useState<string[]>([]);
   const [unknownCards, setUnknownCards] = useState<UnknownCardRead[]>([]);
+  const [selectedStage, setSelectedStage] = useState<StageId>('ALL');
   const [search, setSearch] = useState('');
-  const [selectedClass, setSelectedClass] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [hideEmptyClasses, setHideEmptyClasses] = useState(false);
+  const [collapsedClasses, setCollapsedClasses] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
-  // Modal de Criação / Edição de Aluno + Responsáveis
+  // Modal de Criação / Edição de Aluno
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
-  const [showStudentModal, setShowStudentModal] = useState(false);
+  const [showModal, setShowModal] = useState(false);
   const [fullName, setFullName] = useState('');
   const [enrollmentCode, setEnrollmentCode] = useState('');
-  const [gradeClass, setGradeClass] = useState('');
+  const [gradeClass, setGradeClass] = useState('1º Ano EF');
+  const [customClassMode, setCustomClassMode] = useState(false);
   const [cardUid, setCardUid] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [notifyGuardians, setNotifyGuardians] = useState(false);
-  const [notes, setNotes] = useState('');
 
-  // Novo responsável dentro do modal do aluno
+  // Campos de responsável
   const [gName, setGName] = useState('');
-  const [gRel, setGRel] = useState('Mãe / Pai');
+  const [gRel, setGRel] = useState('Responsável');
   const [gPhone, setGPhone] = useState('');
-  const [gEmail, setGEmail] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showMessage = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((c) => (c === msg ? null : c));
+    }, 4500);
+  };
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams();
-      if (search.trim()) params.set('search', search.trim());
-      if (selectedClass) params.set('grade_class', selectedClass);
-      if (statusFilter === 'active') params.set('is_active', 'true');
-      if (statusFilter === 'inactive') params.set('is_active', 'false');
-
-      const [stList, clsList, unkList] = await Promise.all([
-        apiRequest<Student[]>(`/api/v1/students?${params.toString()}`),
-        apiRequest<string[]>('/api/v1/students/classes'),
+      const [stList, unkList] = await Promise.all([
+        apiRequest<Student[]>('/api/v1/students'),
         apiRequest<UnknownCardRead[]>('/api/v1/students/unknown-cards'),
       ]);
       setStudents(stList);
-      setClasses(clsList);
       setUnknownCards(unkList);
-    } catch (err) {
-      setMessage({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao carregar alunos.',
-      });
     } finally {
       setLoading(false);
     }
-  }, [search, selectedClass, statusFilter]);
+  }, []);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
-  const refreshUnknownCards = async () => {
-    const unk = await apiRequest<UnknownCardRead[]>('/api/v1/students/unknown-cards');
-    setUnknownCards(unk);
-    if (unk.length > 0) {
-      setCardUid(unk[0].card_uid);
+  // Agrupar todas as turmas (padrão Ed. Infantil -> 3º EM + quaisquer subturmas existentes no banco)
+  const groupedStages = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const filteredStudents = students.filter((st) => {
+      if (!q) return true;
+      return (
+        st.full_name.toLowerCase().includes(q) ||
+        st.enrollment_code.toLowerCase().includes(q) ||
+        (st.card_uid || '').toLowerCase().includes(q) ||
+        st.grade_class.toLowerCase().includes(q)
+      );
+    });
+
+    // Mapear alunos por nome exato de turma
+    const byClass = new Map<string, Student[]>();
+    for (const cls of ALL_STANDARD_CLASSES) {
+      byClass.set(cls, []);
     }
+    for (const st of filteredStudents) {
+      const key = st.grade_class.trim();
+      if (!byClass.has(key)) {
+        byClass.set(key, []);
+      }
+      byClass.get(key)!.push(st);
+    }
+
+    return SCHOOL_STAGES.filter(
+      (stage) => selectedStage === 'ALL' || stage.id === selectedStage
+    ).map((stage) => {
+      const stageClassNames = Array.from(byClass.keys())
+        .filter((clsName) => inferStageForClass(clsName) === stage.id)
+        .sort((a, b) => {
+          const diff = getPedagogicalOrder(a) - getPedagogicalOrder(b);
+          return diff !== 0 ? diff : a.localeCompare(b);
+        });
+
+      const classBlocks = stageClassNames
+        .map((clsName) => ({
+          className: clsName,
+          students: byClass.get(clsName) || [],
+        }))
+        .filter((blk) => {
+          if (q) return blk.students.length > 0;
+          if (hideEmptyClasses) return blk.students.length > 0;
+          return true;
+        });
+
+      const totalStudentsInStage = classBlocks.reduce(
+        (acc, b) => acc + b.students.length,
+        0
+      );
+
+      return {
+        ...stage,
+        classBlocks,
+        totalStudentsInStage,
+      };
+    });
+  }, [students, search, selectedStage, hideEmptyClasses]);
+
+  const toggleClassCollapse = (clsName: string) => {
+    setCollapsedClasses((prev) => ({
+      ...prev,
+      [clsName]: !prev[clsName],
+    }));
   };
 
-  const openCreateModal = (prefillUid = '') => {
+  const openCreateModal = (prefillClass = '1º Ano EF', prefillUid = '') => {
     setEditingStudent(null);
     setFullName('');
-    setEnrollmentCode('');
-    setGradeClass(selectedClass || '6º Ano A');
+    setEnrollmentCode(
+      `CES-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`
+    );
+    const isStd = ALL_STANDARD_CLASSES.includes(prefillClass);
+    setCustomClassMode(!isStd);
+    setGradeClass(prefillClass);
     setCardUid(prefillUid);
     setIsActive(true);
     setNotifyGuardians(false);
-    setNotes('');
     setGName('');
     setGPhone('');
-    setGEmail('');
-    setShowStudentModal(true);
+    setGRel('Responsável');
+    setShowModal(true);
   };
 
   const openEditModal = (st: Student) => {
     setEditingStudent(st);
     setFullName(st.full_name);
     setEnrollmentCode(st.enrollment_code);
+    const isStd = ALL_STANDARD_CLASSES.includes(st.grade_class);
+    setCustomClassMode(!isStd);
     setGradeClass(st.grade_class);
     setCardUid(st.card_uid || '');
     setIsActive(st.is_active);
     setNotifyGuardians(st.notify_guardians);
-    setNotes(st.notes || '');
     setGName('');
     setGPhone('');
-    setGEmail('');
-    setShowStudentModal(true);
+    setShowModal(true);
+  };
+
+  const refreshLatestCard = async () => {
+    const unk = await apiRequest<UnknownCardRead[]>(
+      '/api/v1/students/unknown-cards'
+    );
+    setUnknownCards(unk);
+    if (unk.length > 0) {
+      setCardUid(unk[0].card_uid);
+    } else {
+      showMessage('Nenhum cartão novo aguardando vínculo no momento.');
+    }
   };
 
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    setMessage(null);
     try {
       if (editingStudent) {
-        const updated = await apiRequest<Student>(
-          `/api/v1/students/${editingStudent.id}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({
-              full_name: fullName,
-              enrollment_code: enrollmentCode,
-              grade_class: gradeClass,
-              card_uid: cardUid.trim() || null,
-              clear_card: !cardUid.trim(),
-              is_active: isActive,
-              notify_guardians: notifyGuardians,
-              notes: notes || null,
-            }),
-          }
-        );
-        setEditingStudent(updated);
-        setMessage({ type: 'ok', text: `Cadastro de ${updated.full_name} atualizado.` });
+        await apiRequest<Student>(`/api/v1/students/${editingStudent.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            full_name: fullName,
+            enrollment_code: enrollmentCode,
+            grade_class: gradeClass,
+            card_uid: cardUid.trim() || null,
+            clear_card: !cardUid.trim(),
+            is_active: isActive,
+            notify_guardians: notifyGuardians,
+          }),
+        });
+        showMessage(`Dados de ${fullName} atualizados.`);
       } else {
         const created = await apiRequest<Student>('/api/v1/students', {
           method: 'POST',
@@ -147,7 +212,6 @@ export function StudentsPage() {
             card_uid: cardUid.trim() || null,
             is_active: isActive,
             notify_guardians: notifyGuardians,
-            notes: notes || null,
           }),
         });
         if (gName.trim() && gPhone.trim()) {
@@ -158,51 +222,41 @@ export function StudentsPage() {
               full_name: gName.trim(),
               relationship_type: gRel,
               phone: gPhone.trim(),
-              email: gEmail.trim() || null,
               receive_notifications: true,
             }),
           });
         }
-        setMessage({ type: 'ok', text: `Aluno ${created.full_name} cadastrado com sucesso!` });
+        showMessage(`${created.full_name} cadastrado(a) em ${created.grade_class}.`);
       }
-      setShowStudentModal(false);
+      setShowModal(false);
       await loadData();
     } catch (err) {
-      setMessage({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao salvar aluno.',
-      });
+      showMessage(err instanceof Error ? err.message : 'Erro ao salvar aluno.');
     }
   };
 
-  const handleAddGuardianToExisting = async () => {
+  const handleAddGuardian = async () => {
     if (!editingStudent || !gName.trim() || !gPhone.trim()) return;
-    try {
-      await apiRequest('/api/v1/students/guardians', {
-        method: 'POST',
-        body: JSON.stringify({
-          student_id: editingStudent.id,
-          full_name: gName.trim(),
-          relationship_type: gRel,
-          phone: gPhone.trim(),
-          email: gEmail.trim() || null,
-          receive_notifications: true,
-        }),
-      });
-      const refreshed = await apiRequest<Student>(
-        `/api/v1/students/${editingStudent.id}`
-      );
-      setEditingStudent(refreshed);
-      setGName('');
-      setGPhone('');
-      setGEmail('');
-      await loadData();
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Erro ao adicionar responsável.');
-    }
+    await apiRequest('/api/v1/students/guardians', {
+      method: 'POST',
+      body: JSON.stringify({
+        student_id: editingStudent.id,
+        full_name: gName.trim(),
+        relationship_type: gRel,
+        phone: gPhone.trim(),
+        receive_notifications: true,
+      }),
+    });
+    const refreshed = await apiRequest<Student>(
+      `/api/v1/students/${editingStudent.id}`
+    );
+    setEditingStudent(refreshed);
+    setGName('');
+    setGPhone('');
+    await loadData();
   };
 
-  const handleDeleteGuardian = async (guardianId: number) => {
+  const handleRemoveGuardian = async (guardianId: number) => {
     if (!editingStudent) return;
     await apiRequest(`/api/v1/students/guardians/${guardianId}`, {
       method: 'DELETE',
@@ -211,14 +265,6 @@ export function StudentsPage() {
       `/api/v1/students/${editingStudent.id}`
     );
     setEditingStudent(refreshed);
-    await loadData();
-  };
-
-  const handleToggleActive = async (st: Student) => {
-    await apiRequest(`/api/v1/students/${st.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ is_active: !st.is_active }),
-    });
     await loadData();
   };
 
@@ -236,37 +282,45 @@ export function StudentsPage() {
         method: 'POST',
         body: formData,
       });
-      const errNote =
-        res.errors.length > 0 ? ` (${res.errors.length} avisos: ${res.errors[0]})` : '';
-      setMessage({
-        type: 'ok',
-        text: `Importação CSV concluída: ${res.created} criados, ${res.updated} atualizados.${errNote}`,
-      });
+      showMessage(
+        `CSV importado: ${res.created} criados, ${res.updated} atualizados.`
+      );
       await loadData();
     } catch (err) {
-      setMessage({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Falha na importação CSV.',
-      });
+      showMessage(err instanceof Error ? err.message : 'Falha ao importar CSV.');
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
+  const totalWithCard = students.filter((s) => Boolean(s.card_uid)).length;
+
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-8">
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-slate-900 text-white px-4 py-2.5 text-xs font-medium shadow-lg flex items-center gap-3">
+          <span>{toast}</span>
+          <button
+            onClick={() => setToast(null)}
+            className="text-slate-400 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Cabeçalho Minimalista */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-extrabold text-slate-900">
-            Gestão de Alunos, Cartões & Responsáveis
-          </h2>
-          <p className="text-sm text-slate-500">
-            Cadastre alunos, vincule cartões RFID 125 kHz (EM4100) com normalização automática ou importe planilhas CSV.
+          <p className="text-xs font-medium text-slate-500">
+            {students.length} matriculados • {totalWithCard} com cartão RFID vinculado
           </p>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+            Alunos & Cartões por Turma
+          </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex items-center gap-2.5">
           <input
             ref={fileInputRef}
             type="file"
@@ -276,14 +330,14 @@ export function StudentsPage() {
           />
           <button
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 shadow-sm"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
           >
-            <Upload className="h-4 w-4 text-ces-green" />
-            Importar CSV em Lote
+            <Upload className="h-3.5 w-3.5" />
+            Importar CSV
           </button>
           <button
-            onClick={() => openCreateModal()}
-            className="inline-flex items-center gap-2 rounded-xl bg-ces-green px-4 py-2.5 text-xs font-bold text-white hover:bg-ces-greenDark shadow-sm shadow-ces-green/20"
+            onClick={() => openCreateModal('1º Ano EF')}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-ces-green px-4 py-2.5 text-xs font-semibold text-white hover:bg-ces-greenDark transition-colors"
           >
             <Plus className="h-4 w-4" />
             Novo Aluno
@@ -291,348 +345,406 @@ export function StudentsPage() {
         </div>
       </div>
 
-      {message && (
-        <div
-          className={`rounded-2xl px-4 py-3 text-xs font-semibold flex items-center justify-between border ${
-            message.type === 'ok'
-              ? 'bg-ces-greenLight border-ces-green/25 text-ces-greenDark'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            {message.type === 'ok' ? (
-              <CheckCircle2 className="h-4 w-4 text-ces-green" />
-            ) : (
-              <AlertCircle className="h-4 w-4 text-rose-600" />
-            )}
-            <span>{message.text}</span>
-          </div>
-          <button onClick={() => setMessage(null)} className="font-bold">
-            ✕
-          </button>
-        </div>
-      )}
-
-      {/* Barra de Captura Rápida de Cartões Recém-Lidos ainda sem vínculo */}
+      {/* Aviso sutil de cartões recém-lidos aguardando associação */}
       {unknownCards.length > 0 && (
-        <div className="bg-ces-amberLight border border-ces-amber/40 rounded-2xl p-4">
-          <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-ces-amberDark mb-2">
-            <Radio className="h-4 w-4 animate-pulse" />
-            Cartões Recém-Lidos na Portaria (Sem Vínculo) — Clique para Cadastrar
+        <div className="rounded-2xl bg-amber-50/70 border border-amber-200/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-amber-900">
+            <Radio className="h-3.5 w-3.5 text-amber-600" />
+            <span>Cartões recém-lidos sem aluno:</span>
+            <div className="flex flex-wrap gap-1.5">
+              {unknownCards.slice(0, 5).map((u) => (
+                <button
+                  key={u.id}
+                  onClick={() => openCreateModal('1º Ano EF', u.card_uid)}
+                  className="rounded-lg bg-white border border-amber-200 px-2.5 py-1 font-mono font-semibold text-slate-800 hover:border-slate-400 transition-colors"
+                >
+                  {u.card_uid}{' '}
+                  <span className="font-sans font-normal text-slate-400">
+                    ({formatTimeBR(u.last_seen_at).slice(0, 5)})
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {unknownCards.map((u) => (
-              <button
-                key={u.id}
-                onClick={() => openCreateModal(u.card_uid)}
-                className="inline-flex items-center gap-2 rounded-xl bg-white border border-amber-300 px-3 py-1.5 text-xs font-bold text-slate-800 hover:border-ces-green hover:bg-ces-greenLight transition-colors shadow-2xs"
-              >
-                <CreditCard className="h-3.5 w-3.5 text-ces-amberDark" />
-                <span className="font-mono">{u.card_uid}</span>
-                <span className="text-[11px] text-slate-400">
-                  ({formatTimeBR(u.last_seen_at)})
-                </span>
-              </button>
-            ))}
-          </div>
+          <span className="text-[11px] text-amber-800">
+            Clique em um código para cadastrar
+          </span>
         </div>
       )}
 
-      {/* Filtros */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm grid grid-cols-1 sm:grid-cols-4 gap-3">
-        <div className="sm:col-span-2 relative">
-          <Search className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar por nome, matrícula ou UID do cartão (decimal ou hex)..."
-            className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-3.5 py-2 text-sm focus:bg-white focus:border-ces-green focus:outline-none"
-          />
-        </div>
-
-        <select
-          value={selectedClass}
-          onChange={(e) => setSelectedClass(e.target.value)}
-          className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-sm focus:bg-white focus:border-ces-green focus:outline-none"
-        >
-          <option value="">Todas as Turmas</option>
-          {classes.map((cls) => (
-            <option key={cls} value={cls}>
-              {cls}
-            </option>
+      {/* Navegação por Segmentos (Ed. Infantil -> 3º EM) + Busca */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap rounded-xl bg-slate-100/90 p-1 gap-0.5 self-start">
+          {(
+            [
+              { id: 'ALL', label: 'Todas as Turmas' },
+              { id: 'INFANTIL', label: 'Ed. Infantil' },
+              { id: 'FUND_I', label: 'Fundamental I' },
+              { id: 'FUND_II', label: 'Fundamental II' },
+              { id: 'MEDIO', label: 'Ensino Médio' },
+            ] as { id: StageId; label: string }[]
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setSelectedStage(tab.id)}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                selectedStage === tab.id
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              {tab.label}
+            </button>
           ))}
-        </select>
+        </div>
 
-        <select
-          value={statusFilter}
-          onChange={(e) =>
-            setStatusFilter(e.target.value as 'all' | 'active' | 'inactive')
-          }
-          className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-sm focus:bg-white focus:border-ces-green focus:outline-none"
-        >
-          <option value="all">Todos os Status</option>
-          <option value="active">Somente Ativos</option>
-          <option value="inactive">Inativos</option>
-        </select>
-      </div>
+        <div className="flex items-center gap-3">
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={hideEmptyClasses}
+              onChange={(e) => setHideEmptyClasses(e.target.checked)}
+              className="rounded border-slate-300 text-ces-green focus:ring-ces-green"
+            />
+            Ocultar turmas vazias
+          </label>
 
-      {/* Tabela de Alunos */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead className="bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-100">
-              <tr>
-                <th className="py-3.5 px-4">Aluno</th>
-                <th className="py-3.5 px-4">Turma</th>
-                <th className="py-3.5 px-4">Cartão RFID (Canônico)</th>
-                <th className="py-3.5 px-4">Responsáveis / Avisos</th>
-                <th className="py-3.5 px-4">Status</th>
-                <th className="py-3.5 px-4 text-right">Ações</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
-              {loading ? (
-                <tr>
-                  <td colSpan={6} className="py-10 text-center text-xs text-slate-400">
-                    Carregando cadastro de alunos...
-                  </td>
-                </tr>
-              ) : students.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-10 text-center text-xs text-slate-400">
-                    Nenhum aluno encontrado com os filtros selecionados.
-                  </td>
-                </tr>
-              ) : (
-                students.map((st) => (
-                  <tr key={st.id} className="hover:bg-slate-50/70">
-                    <td className="py-3.5 px-4">
-                      <p className="font-bold text-slate-900">{st.full_name}</p>
-                      <p className="text-xs text-slate-500">
-                        Matrícula: <span className="font-mono">{st.enrollment_code}</span>
-                      </p>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <span className="inline-block rounded-lg bg-ces-greenLight text-ces-greenDark px-2.5 py-1 text-xs font-bold">
-                        {st.grade_class}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      {st.card_uid ? (
-                        <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold bg-slate-100 text-slate-800 px-2.5 py-1 rounded-lg">
-                          <CreditCard className="h-3.5 w-3.5 text-ces-green" />
-                          {st.card_uid}
-                        </span>
-                      ) : (
-                        <span className="text-xs text-amber-700 font-semibold">
-                          Sem cartão vinculado
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <div className="flex items-center gap-2">
-                        {st.notify_guardians ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
-                            <Bell className="h-3.5 w-3.5" /> Ativo
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs text-slate-400">
-                            <BellOff className="h-3.5 w-3.5" /> Desativado
-                          </span>
-                        )}
-                        <span className="text-xs text-slate-500">
-                          ({st.guardians.length} contato{st.guardians.length === 1 ? '' : 's'})
-                        </span>
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <button
-                        onClick={() => handleToggleActive(st)}
-                        className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                          st.is_active
-                            ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20'
-                            : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {st.is_active ? 'Ativo' : 'Inativo'}
-                      </button>
-                    </td>
-                    <td className="py-3.5 px-4 text-right">
-                      <button
-                        onClick={() => openEditModal(st)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-ces-greenLight hover:text-ces-greenDark hover:border-ces-green/30 transition-colors"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        Editar / Cartão
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+          <div className="relative flex-1 sm:w-64">
+            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar nome, matrícula ou UID..."
+              className="w-full rounded-xl bg-white border border-slate-200 pl-9 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+            />
+          </div>
         </div>
       </div>
 
-      {/* Modal Completo de Aluno + Vínculo Rápido de Cartão + Responsáveis */}
-      {showStudentModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 shadow-2xl border border-slate-100 my-8">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-lg font-extrabold text-slate-900">
-                {editingStudent ? 'Editar Aluno & Cartão RFID' : 'Cadastrar Novo Aluno'}
+      {/* Lista Separada por Segmento e por Turma (Ed. Infantil até 3º EM) */}
+      {loading ? (
+        <p className="py-16 text-center text-sm text-slate-400">
+          Carregando turmas e alunos...
+        </p>
+      ) : (
+        <div className="space-y-8">
+          {groupedStages.map((stage) => (
+            <section key={stage.id} className="space-y-3">
+              {/* Cabeçalho do Segmento */}
+              <div className="flex items-center justify-between px-1">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  {stage.label}
+                </h2>
+                <span className="text-xs text-slate-400">
+                  {stage.totalStudentsInStage} aluno
+                  {stage.totalStudentsInStage === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              {stage.classBlocks.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 px-5 py-4 text-xs text-slate-400">
+                  Nenhum aluno encontrado neste segmento.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {stage.classBlocks.map(({ className, students: clsStudents }) => {
+                    const hasStudents = clsStudents.length > 0;
+                    // Turmas vazias ficam recolhidas por padrão; turmas com alunos ficam abertas
+                    const isCollapsed =
+                      collapsedClasses[className] !== undefined
+                        ? collapsedClasses[className]
+                        : !hasStudents;
+                    const cardsCount = clsStudents.filter((s) =>
+                      Boolean(s.card_uid)
+                    ).length;
+
+                    return (
+                      <div
+                        key={className}
+                        className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden"
+                      >
+                        {/* Barra da Turma */}
+                        <div className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50/60 transition-colors">
+                          <button
+                            type="button"
+                            onClick={() => toggleClassCollapse(className)}
+                            className="flex items-center gap-3 text-left flex-1 min-w-0"
+                          >
+                            {isCollapsed ? (
+                              <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+                            )}
+                            <span className="text-sm font-semibold text-slate-900">
+                              {className}
+                            </span>
+                            <span className="text-xs text-slate-400">
+                              {hasStudents
+                                ? `${clsStudents.length} aluno${
+                                    clsStudents.length === 1 ? '' : 's'
+                                  } • ${cardsCount} cartão${
+                                    cardsCount === 1 ? '' : 'ões'
+                                  }`
+                                : 'Sem alunos cadastrados'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openCreateModal(className)}
+                            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 hover:text-ces-green hover:bg-ces-greenLight/60 transition-colors shrink-0"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Adicionar
+                          </button>
+                        </div>
+
+                        {/* Alunos da Turma */}
+                        {!isCollapsed && (
+                          <div className="border-t border-slate-100">
+                            {clsStudents.length === 0 ? (
+                              <div className="px-5 py-5 flex items-center justify-between text-xs text-slate-400">
+                                <span>
+                                  Nenhum aluno matriculado em {className} ainda.
+                                </span>
+                                <button
+                                  onClick={() => openCreateModal(className)}
+                                  className="font-semibold text-ces-green hover:underline"
+                                >
+                                  + Cadastrar primeiro aluno em {className}
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="divide-y divide-slate-100">
+                                {clsStudents.map((st) => (
+                                  <div
+                                    key={st.id}
+                                    className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/50"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-2">
+                                        <span
+                                          className={`text-sm font-medium ${
+                                            st.is_active
+                                              ? 'text-slate-900'
+                                              : 'text-slate-400 line-through'
+                                          }`}
+                                        >
+                                          {st.full_name}
+                                        </span>
+                                        {!st.is_active && (
+                                          <span className="text-[11px] text-slate-400">
+                                            (inativo)
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-xs text-slate-400">
+                                        Matrícula {st.enrollment_code}
+                                        {st.guardians.length > 0 &&
+                                          ` • ${st.guardians[0].full_name} (${st.guardians[0].phone})`}
+                                      </p>
+                                    </div>
+
+                                    <div className="flex items-center gap-3 shrink-0">
+                                      {st.card_uid ? (
+                                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-xs font-medium text-slate-700">
+                                          <CreditCard className="h-3 w-3 text-ces-green" />
+                                          {st.card_uid}
+                                        </span>
+                                      ) : (
+                                        <span className="text-xs text-amber-600 font-medium">
+                                          Sem cartão
+                                        </span>
+                                      )}
+
+                                      <button
+                                        onClick={() => openEditModal(st)}
+                                        className="rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-600 hover:border-slate-300 hover:text-slate-900 transition-colors"
+                                      >
+                                        Editar
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ))}
+        </div>
+      )}
+
+      {/* Modal Minimalista: Criar / Editar Aluno & Cartão */}
+      {showModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-100 my-8">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900">
+                {editingStudent ? 'Editar aluno e cartão' : 'Novo aluno'}
               </h3>
               <button
-                onClick={() => setShowStudentModal(false)}
-                className="text-slate-400 hover:text-slate-700 font-bold"
+                onClick={() => setShowModal(false)}
+                className="text-slate-400 hover:text-slate-700"
               >
-                ✕
+                <X className="h-4 w-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveStudent} className="mt-4 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Nome Completo do Aluno *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-ces-green focus:outline-none"
-                    placeholder="Ex.: Ana Clara Ferreira"
-                  />
-                </div>
+            <form onSubmit={handleSaveStudent} className="mt-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Nome completo
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-slate-400 focus:outline-none"
+                />
+              </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Matrícula / RA *
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Matrícula
                   </label>
                   <input
                     type="text"
                     required
                     value={enrollmentCode}
                     onChange={(e) => setEnrollmentCode(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono focus:border-ces-green focus:outline-none"
-                    placeholder="CES-2026-009"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono focus:border-slate-400 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Turma / Série *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={gradeClass}
-                    onChange={(e) => setGradeClass(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-ces-green focus:outline-none"
-                    placeholder="Ex.: 6º Ano A"
-                  />
-                </div>
-
-                <div className="sm:col-span-2">
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-bold text-slate-700">
-                      UID do Cartão RFID 125 kHz (EM4100 Decimal ou Hex)
+                    <label className="block text-xs font-medium text-slate-600">
+                      Turma (Ed. Infantil ao 3º EM)
                     </label>
                     <button
                       type="button"
-                      onClick={refreshUnknownCards}
-                      className="text-[11px] font-bold text-ces-green hover:underline inline-flex items-center gap-1"
+                      onClick={() => setCustomClassMode((v) => !v)}
+                      className="text-[11px] text-slate-400 hover:text-slate-700"
                     >
-                      <Radio className="h-3 w-3" />
-                      Capturar último cartão lido na portaria
+                      {customClassMode ? 'Usar lista padrão' : 'Subturma (A/B)'}
                     </button>
                   </div>
-                  <div className="flex gap-2">
+
+                  {customClassMode ? (
                     <input
                       type="text"
-                      value={cardUid}
-                      onChange={(e) => setCardUid(e.target.value)}
-                      className="flex-1 rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono focus:border-ces-green focus:outline-none"
-                      placeholder="Ex.: 0005432198 ou 00:52:E3:86"
+                      required
+                      value={gradeClass}
+                      onChange={(e) => setGradeClass(e.target.value)}
+                      placeholder="Ex.: 1º Ano EM B"
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-slate-400 focus:outline-none"
                     />
-                    {cardUid && (
-                      <button
-                        type="button"
-                        onClick={() => setCardUid('')}
-                        className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-500 hover:bg-slate-50"
-                      >
-                        Desvincular
-                      </button>
-                    )}
-                  </div>
-                  {unknownCards.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] text-slate-500">Recém-lidos:</span>
-                      {unknownCards.slice(0, 4).map((u) => (
-                        <button
-                          key={u.id}
-                          type="button"
-                          onClick={() => setCardUid(u.card_uid)}
-                          className="rounded-md bg-ces-amberLight border border-amber-300 px-2 py-0.5 text-[11px] font-mono font-bold text-slate-800 hover:bg-ces-greenLight"
-                        >
-                          {u.card_uid}
-                        </button>
+                  ) : (
+                    <select
+                      value={gradeClass}
+                      onChange={(e) => setGradeClass(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white focus:border-slate-400 focus:outline-none"
+                    >
+                      {SCHOOL_STAGES.map((stage) => (
+                        <optgroup key={stage.id} label={stage.label}>
+                          {stage.classes.map((cls) => (
+                            <option key={cls} value={cls}>
+                              {cls}
+                            </option>
+                          ))}
+                        </optgroup>
                       ))}
-                    </div>
+                    </select>
                   )}
-                </div>
-
-                <div className="flex items-center gap-2.5">
-                  <input
-                    id="st-active"
-                    type="checkbox"
-                    checked={isActive}
-                    onChange={(e) => setIsActive(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-ces-green focus:ring-ces-green"
-                  />
-                  <label htmlFor="st-active" className="text-xs font-bold text-slate-700">
-                    Matrícula Ativa
-                  </label>
-                </div>
-
-                <div className="flex items-center gap-2.5">
-                  <input
-                    id="st-notify"
-                    type="checkbox"
-                    checked={notifyGuardians}
-                    onChange={(e) => setNotifyGuardians(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-ces-green focus:ring-ces-green"
-                  />
-                  <label htmlFor="st-notify" className="text-xs font-bold text-slate-700">
-                    Notificar responsáveis via Webhook
-                  </label>
                 </div>
               </div>
 
-              {/* Seção de Responsáveis */}
-              <div className="pt-3 border-t border-slate-100">
-                <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">
-                  Responsáveis Vinculados (Módulo Opcional de Avisos)
-                </h4>
+              {/* Cartão RFID */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-slate-600">
+                    Cartão RFID 125 kHz (opcional)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={refreshLatestCard}
+                    className="text-xs font-medium text-ces-green hover:underline"
+                  >
+                    Usar último cartão lido na portaria
+                  </button>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={cardUid}
+                    onChange={(e) => setCardUid(e.target.value)}
+                    placeholder="Ex.: 0005432198 ou 00:52:E3:86"
+                    className="flex-1 rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono focus:border-slate-400 focus:outline-none"
+                  />
+                  {cardUid && (
+                    <button
+                      type="button"
+                      onClick={() => setCardUid('')}
+                      className="rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-500 hover:bg-slate-50"
+                    >
+                      Limpar
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Switches simples */}
+              <div className="flex flex-wrap items-center gap-6 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isActive}
+                    onChange={(e) => setIsActive(e.target.checked)}
+                    className="rounded border-slate-300 text-ces-green focus:ring-ces-green"
+                  />
+                  Matrícula ativa
+                </label>
+
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={notifyGuardians}
+                    onChange={(e) => setNotifyGuardians(e.target.checked)}
+                    className="rounded border-slate-300 text-ces-green focus:ring-ces-green"
+                  />
+                  Notificar responsável via Webhook
+                </label>
+              </div>
+
+              {/* Responsáveis */}
+              <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                <p className="text-xs font-medium text-slate-500">
+                  Responsável (opcional)
+                </p>
 
                 {editingStudent && editingStudent.guardians.length > 0 && (
-                  <div className="space-y-2 mb-3">
+                  <div className="space-y-1.5">
                     {editingStudent.guardians.map((g) => (
                       <div
                         key={g.id}
-                        className="flex items-center justify-between rounded-xl bg-slate-50 border border-slate-200/70 px-3 py-2 text-xs"
+                        className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs"
                       >
-                        <div>
-                          <span className="font-bold text-slate-800">{g.full_name}</span>{' '}
-                          <span className="text-slate-500">({g.relationship_type})</span>
-                          <p className="text-slate-600 font-mono">{g.phone}</p>
-                        </div>
+                        <span className="text-slate-700">
+                          <strong>{g.full_name}</strong> • {g.phone}
+                        </span>
                         <button
                           type="button"
-                          onClick={() => handleDeleteGuardian(g.id)}
-                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg"
+                          onClick={() => handleRemoveGuardian(g.id)}
+                          className="text-slate-400 hover:text-rose-600"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -647,49 +759,48 @@ export function StudentsPage() {
                     value={gName}
                     onChange={(e) => setGName(e.target.value)}
                     placeholder="Nome do responsável"
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-slate-400 focus:outline-none"
                   />
                   <input
                     type="text"
                     value={gPhone}
                     onChange={(e) => setGPhone(e.target.value)}
-                    placeholder="WhatsApp (37) 99999-0000"
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                    placeholder="(37) 99999-0000"
+                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-slate-400 focus:outline-none"
                   />
                   {editingStudent ? (
                     <button
                       type="button"
-                      onClick={handleAddGuardianToExisting}
-                      className="inline-flex items-center justify-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-ces-greenLight hover:text-ces-greenDark"
+                      onClick={handleAddGuardian}
+                      className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                     >
-                      <UserPlus className="h-3.5 w-3.5" />
-                      Adicionar Contato
+                      + Adicionar contato
                     </button>
                   ) : (
                     <input
                       type="text"
                       value={gRel}
                       onChange={(e) => setGRel(e.target.value)}
-                      placeholder="Parentesco (Mãe/Pai)"
-                      className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                      placeholder="Parentesco"
+                      className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-slate-400 focus:outline-none"
                     />
                   )}
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
+              <div className="flex justify-end gap-2 pt-4 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setShowStudentModal(false)}
-                  className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  onClick={() => setShowModal(false)}
+                  className="rounded-xl px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-ces-green px-5 py-2.5 text-xs font-bold text-white hover:bg-ces-greenDark shadow-sm"
+                  className="rounded-xl bg-ces-green px-5 py-2 text-xs font-semibold text-white hover:bg-ces-greenDark"
                 >
-                  Salvar Cadastro
+                  Salvar
                 </button>
               </div>
             </form>

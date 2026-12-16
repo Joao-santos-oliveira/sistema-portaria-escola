@@ -20,6 +20,7 @@ import {
   formatDateOnlyBR,
   formatTimeBR,
 } from '../lib/api';
+import { SCHOOL_STAGES } from '../lib/schoolClasses';
 import {
   AccessEventItem,
   DashboardSummary,
@@ -52,7 +53,7 @@ export function DashboardPage() {
   const [showNewModal, setShowNewModal] = useState(false);
   const [newName, setNewName] = useState('');
   const [newCode, setNewCode] = useState('');
-  const [newClass, setNewClass] = useState('6º Ano A');
+  const [newClass, setNewClass] = useState('1º Ano EF');
   const [savingNew, setSavingNew] = useState(false);
 
   const showMessage = (msg: string) => {
@@ -831,13 +832,21 @@ export function DashboardPage() {
                   <label className="block text-xs font-medium text-slate-600 mb-1">
                     Turma
                   </label>
-                  <input
-                    type="text"
-                    required
+                  <select
                     value={newClass}
                     onChange={(e) => setNewClass(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-slate-400 focus:outline-none"
-                  />
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white focus:border-slate-400 focus:outline-none"
+                  >
+                    {SCHOOL_STAGES.map((st) => (
+                      <optgroup key={st.id} label={st.label}>
+                        {st.classes.map((cls) => (
+                          <option key={cls} value={cls}>
+                            {cls}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
                 </div>
               </div>
 

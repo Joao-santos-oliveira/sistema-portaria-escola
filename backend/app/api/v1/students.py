@@ -10,6 +10,11 @@ from sqlalchemy.orm import selectinload
 from app.api.deps import get_current_user
 from app.core.card_utils import normalize_card_uid
 from app.core.database import get_db
+from app.core.school_classes import (
+    SCHOOL_STAGE_CATALOG,
+    STANDARD_CLASSES_ORDERED,
+    pedagogical_sort_key,
+)
 from app.models import Guardian, Student, UnknownCardRead, User
 from app.schemas import (
     BindCardRequest,
@@ -86,9 +91,11 @@ async def list_students(
     elif has_card is False:
         stmt = stmt.where(Student.card_uid.is_(None))
 
-    stmt = stmt.order_by(Student.grade_class.asc(), Student.full_name.asc())
+    stmt = stmt.order_by(Student.full_name.asc())
     result = await db.execute(stmt)
-    return [StudentRead.model_validate(s) for s in result.scalars().all()]
+    rows = list(result.scalars().all())
+    rows.sort(key=lambda s: (pedagogical_sort_key(s.grade_class), s.full_name.lower()))
+    return [StudentRead.model_validate(s) for s in rows]
 
 
 @router.get("/classes", response_model=list[str])
@@ -96,13 +103,18 @@ async def list_grade_classes(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(get_current_user)],
 ) -> list[str]:
-    stmt = (
-        select(Student.grade_class)
-        .distinct()
-        .order_by(Student.grade_class.asc())
-    )
+    stmt = select(Student.grade_class).distinct()
     res = await db.execute(stmt)
-    return [c for c in res.scalars().all() if c]
+    db_classes = [c.strip() for c in res.scalars().all() if c and c.strip()]
+    merged = set(STANDARD_CLASSES_ORDERED) | set(db_classes)
+    return sorted(merged, key=pedagogical_sort_key)
+
+
+@router.get("/class-catalog")
+async def get_school_class_catalog(
+    _: Annotated[User, Depends(get_current_user)],
+) -> list[dict[str, object]]:
+    return SCHOOL_STAGE_CATALOG
 
 
 @router.get("/unknown-cards", response_model=list[UnknownCardReadSchema])

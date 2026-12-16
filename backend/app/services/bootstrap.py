@@ -9,14 +9,14 @@ from app.services.access_engine import get_or_create_system_settings
 
 
 DEMO_STUDENTS = [
-    ("Ana Clara Ferreira", "CES-2026-001", "6º Ano A", "0005432101", "Mariana Ferreira", "(37) 99911-0101"),
-    ("Lucas Gabriel Oliveira", "CES-2026-002", "6º Ano A", "0005432102", "Roberto Oliveira", "(37) 99911-0102"),
-    ("Sofia Mendes Costa", "CES-2026-003", "7º Ano A", "0005432103", "Patrícia Costa", "(37) 99911-0103"),
-    ("Pedro Henrique Alves", "CES-2026-004", "7º Ano A", "0005432104", "Carlos Alves", "(37) 99911-0104"),
-    ("Helena Ribeiro Silveira", "CES-2026-005", "8º Ano A", "0005432105", "Fernanda Silveira", "(37) 99911-0105"),
-    ("Miguel Augusto Castro", "CES-2026-006", "8º Ano A", "0005432106", "Juliana Castro", "(37) 99911-0106"),
-    ("Laura Beatriz Rezende", "CES-2026-007", "9º Ano A", "0005432107", "Eduardo Rezende", "(37) 99911-0107"),
-    ("Arthur Canastra Faria", "CES-2026-008", "9º Ano A", None, "Camila Faria", "(37) 99911-0108"),
+    ("Alice Canastra Melo", "CES-2026-001", "1º Período", "0005432101", "Mariana Melo", "(37) 99911-0101"),
+    ("Davi Lucca Ferreira", "CES-2026-002", "2º Ano EF", "0005432102", "Roberto Ferreira", "(37) 99911-0102"),
+    ("Sofia Mendes Costa", "CES-2026-003", "5º Ano EF", "0005432103", "Patrícia Costa", "(37) 99911-0103"),
+    ("Lucas Gabriel Oliveira", "CES-2026-004", "6º Ano EF", "0005432104", "Carlos Oliveira", "(37) 99911-0104"),
+    ("Helena Ribeiro Silveira", "CES-2026-005", "8º Ano EF", "0005432105", "Fernanda Silveira", "(37) 99911-0105"),
+    ("Miguel Augusto Castro", "CES-2026-006", "1º Ano EM", "0005432106", "Juliana Castro", "(37) 99911-0106"),
+    ("Laura Beatriz Rezende", "CES-2026-007", "2º Ano EM", "0005432107", "Eduardo Rezende", "(37) 99911-0107"),
+    ("Arthur Canastra Faria", "CES-2026-008", "3º Ano EM", None, "Camila Faria", "(37) 99911-0108"),
 ]
 
 

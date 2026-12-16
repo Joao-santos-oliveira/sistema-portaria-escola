@@ -14,6 +14,7 @@ from app.api.deps import get_current_user
 from app.api.v1.devices import serialize_device
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.school_classes import pedagogical_sort_key
 from app.core.security import derive_bi_readonly_key, verify_bi_readonly_key
 from app.models import (
     AccessEvent,
@@ -225,7 +226,9 @@ async def get_today_dashboard(
             )
         )
 
-    present_students.sort(key=lambda item: (item.grade_class, item.full_name))
+    present_students.sort(
+        key=lambda item: (pedagogical_sort_key(item.grade_class), item.full_name.lower())
+    )
 
     avg_dwell_minutes_today = (
         int(round(sum(active_dwell_samples) / len(active_dwell_samples)))
@@ -263,7 +266,7 @@ async def get_today_dashboard(
 
     inside_ids = set(current_inside_map.keys())
     class_attendance: list[ClassAttendanceItem] = []
-    for cls_name in sorted(students_by_class.keys()):
+    for cls_name in sorted(students_by_class.keys(), key=pedagogical_sort_key):
         cls_students = students_by_class[cls_name]
         cls_total = len(cls_students)
         cls_attended = sum(1 for s in cls_students if s.id in attended_student_ids)
