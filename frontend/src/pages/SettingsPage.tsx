@@ -1,0 +1,572 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Bell,
+  Cpu,
+  KeyRound,
+  Plus,
+  Send,
+  Save,
+  CheckCircle2,
+  AlertCircle,
+  Wifi,
+} from 'lucide-react';
+import { apiRequest, formatDateTimeBR } from '../lib/api';
+import { Device, NotificationLogItem, SystemSettings } from '../types';
+
+export function SettingsPage() {
+  const [settings, setSettings] = useState<SystemSettings | null>(null);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [adapters, setAdapters] = useState<{ name: string; description: string }[]>([]);
+  const [logs, setLogs] = useState<NotificationLogItem[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Novo leitor modal
+  const [showDeviceModal, setShowDeviceModal] = useState(false);
+  const [devCode, setDevCode] = useState('');
+  const [devName, setDevName] = useState('');
+  const [devLocation, setDevLocation] = useState('Portaria Secundária');
+  const [devAdapter, setDevAdapter] = useState('generic_webhook');
+  const [devEndpoint, setDevEndpoint] = useState('');
+  const [createdTokenAlert, setCreatedTokenAlert] = useState<string | null>(null);
+
+  const loadAll = useCallback(async () => {
+    const [cfg, devs, adps, notifLogs] = await Promise.all([
+      apiRequest<SystemSettings>('/api/v1/settings'),
+      apiRequest<Device[]>('/api/v1/devices'),
+      apiRequest<{ name: string; description: string }[]>('/api/v1/devices/adapters'),
+      apiRequest<NotificationLogItem[]>('/api/v1/settings/notification-logs'),
+    ]);
+    setSettings(cfg);
+    setDevices(devs);
+    setAdapters(adps);
+    setLogs(notifLogs);
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const updated = await apiRequest<SystemSettings>('/api/v1/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(settings),
+      });
+      setSettings(updated);
+      setFeedback({
+        type: 'ok',
+        text: 'Configurações do motor de acesso e webhook salvas com sucesso.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao salvar configurações.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestWebhook = async () => {
+    setTestingWebhook(true);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; http_status: number }>(
+        '/api/v1/settings/test-webhook',
+        { method: 'POST' }
+      );
+      setFeedback({
+        type: res.ok ? 'ok' : 'err',
+        text: `Disparo de teste retornou HTTP ${res.http_status}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Falha ao testar Webhook.',
+      });
+    } finally {
+      setTestingWebhook(false);
+    }
+  };
+
+  const handleCreateDevice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const created = await apiRequest<Device>('/api/v1/devices', {
+        method: 'POST',
+        body: JSON.stringify({
+          device_code: devCode,
+          name: devName,
+          location: devLocation,
+          adapter_type: devAdapter,
+          endpoint_url: devEndpoint || null,
+        }),
+      });
+      setShowDeviceModal(false);
+      setDevCode('');
+      setDevName('');
+      setDevEndpoint('');
+      if (created.plain_api_token) {
+        setCreatedTokenAlert(
+          `Leitor '${created.device_code}' criado! Guarde o X-Device-Token: ${created.plain_api_token}`
+        );
+      }
+      await loadAll();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Erro ao cadastrar dispositivo.');
+    }
+  };
+
+  const handleRotateToken = async (deviceId: number) => {
+    if (
+      !window.confirm(
+        'Gerar um novo token invalidará o token atual configurado no leitor físico. Continuar?'
+      )
+    ) {
+      return;
+    }
+    const rotated = await apiRequest<Device>(
+      `/api/v1/devices/${deviceId}/rotate-token`,
+      { method: 'POST' }
+    );
+    if (rotated.plain_api_token) {
+      setCreatedTokenAlert(
+        `Novo X-Device-Token para '${rotated.device_code}': ${rotated.plain_api_token}`
+      );
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-2xl font-extrabold text-slate-900">
+          Configurações, Leitores RFID & Canal de Responsáveis
+        </h2>
+        <p className="text-sm text-slate-500">
+          Gerencie adaptadores de hardware 125 kHz, parâmetros anti-ruído (debounce) e o módulo opcional de avisos via Webhook.
+        </p>
+      </div>
+
+      {feedback && (
+        <div
+          className={`rounded-2xl px-4 py-3 text-xs font-semibold flex items-center justify-between border ${
+            feedback.type === 'ok'
+              ? 'bg-ces-greenLight border-ces-green/25 text-ces-greenDark'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {feedback.type === 'ok' ? (
+              <CheckCircle2 className="h-4 w-4 text-ces-green" />
+            ) : (
+              <AlertCircle className="h-4 w-4 text-rose-600" />
+            )}
+            <span>{feedback.text}</span>
+          </div>
+          <button onClick={() => setFeedback(null)} className="font-bold">
+            ✕
+          </button>
+        </div>
+      )}
+
+      {createdTokenAlert && (
+        <div className="rounded-2xl bg-ces-amberLight border border-ces-amber p-4 text-xs font-mono font-bold text-slate-900 flex items-center justify-between gap-3">
+          <span>{createdTokenAlert}</span>
+          <button
+            onClick={() => setCreatedTokenAlert(null)}
+            className="text-slate-600 font-sans font-bold"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Parâmetros do Motor & Webhook Opcional */}
+        <form
+          onSubmit={handleSaveSettings}
+          className="lg:col-span-6 bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm space-y-5"
+        >
+          <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
+            <Bell className="h-5 w-5 text-ces-green" />
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                Motor de Acesso & Avisos aos Responsáveis
+              </h3>
+              <p className="text-xs text-slate-500">
+                Desativado por padrão conforme diretriz LGPD; ative quando desejar integrar gateway externo.
+              </p>
+            </div>
+          </div>
+
+          {settings && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Janela Anti-Ruído / Debounce (segundos)
+                  </label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={600}
+                    value={settings.debounce_seconds}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        debounce_seconds: Number(e.target.value),
+                      })
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-ces-green focus:outline-none"
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Leituras repetidas neste intervalo viram ruído sem inverter Entrada/Saída.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Alerta Permanência Curta (minutos)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={120}
+                    value={settings.min_dwell_warning_minutes}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        min_dwell_warning_minutes: Number(e.target.value),
+                      })
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-ces-green focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 space-y-3">
+                <label className="flex items-center justify-between rounded-xl bg-slate-50 p-3.5 border border-slate-200/70 cursor-pointer">
+                  <div>
+                    <span className="text-sm font-bold text-slate-900">
+                      Ativar Módulo Global de Notificações (Webhook)
+                    </span>
+                    <p className="text-xs text-slate-500">
+                      Envia avisos via Celery apenas para alunos com a chave individual habilitada.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.notifications_enabled}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        notifications_enabled: e.target.checked,
+                      })
+                    }
+                    className="h-5 w-5 rounded border-slate-300 text-ces-green focus:ring-ces-green"
+                  />
+                </label>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    URL do Webhook Externo (Gateway WhatsApp / SMS / n8n / Zapier)
+                  </label>
+                  <input
+                    type="url"
+                    value={settings.webhook_url}
+                    onChange={(e) =>
+                      setSettings({ ...settings, webhook_url: e.target.value })
+                    }
+                    placeholder="https://gateway.sua-api.com/webhook/portaria-ces"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-ces-green focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Segredo HMAC-SHA256 (Cabeçalho X-CES-Signature)
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.webhook_secret}
+                    onChange={(e) =>
+                      setSettings({ ...settings, webhook_secret: e.target.value })
+                    }
+                    placeholder="Opcional — assina o payload JSON para validação no destino"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono focus:border-ces-green focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center gap-5 pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={settings.notify_on_entry}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          notify_on_entry: e.target.checked,
+                        })
+                      }
+                      className="h-4 w-4 rounded text-ces-green"
+                    />
+                    Avisar na Entrada
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={settings.notify_on_exit}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          notify_on_exit: e.target.checked,
+                        })
+                      }
+                      className="h-4 w-4 rounded text-ces-green"
+                    />
+                    Avisar na Saída
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={handleTestWebhook}
+                  disabled={testingWebhook || !settings.webhook_url}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  <Send className="h-3.5 w-3.5 text-ces-green" />
+                  {testingWebhook ? 'Enviando...' : 'Testar Webhook'}
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-2 rounded-xl bg-ces-green px-5 py-2.5 text-xs font-bold text-white hover:bg-ces-greenDark shadow-sm disabled:opacity-50"
+                >
+                  <Save className="h-4 w-4" />
+                  {saving ? 'Salvando...' : 'Salvar Configurações'}
+                </button>
+              </div>
+            </>
+          )}
+        </form>
+
+        {/* Dispositivos / Leitores RFID (Adapter Pattern) */}
+        <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <Cpu className="h-5 w-5 text-ces-green" />
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    Leitores RFID 125 kHz (Agnóstico de Hardware)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Plugue qualquer terminal EM4100 escolhendo o adaptador correspondente.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowDeviceModal(true)}
+                className="inline-flex items-center gap-1 rounded-xl bg-ces-greenLight px-3 py-1.5 text-xs font-bold text-ces-greenDark hover:bg-ces-green hover:text-white transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Novo Leitor
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              {devices.map((dev) => (
+                <div
+                  key={dev.id}
+                  className="rounded-2xl border border-slate-200/80 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-slate-900">
+                        {dev.name}
+                      </span>
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                        {dev.device_code}
+                      </span>
+                      {dev.is_online && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                          <Wifi className="h-3 w-3" /> Online
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Adaptador: <strong className="text-slate-700">{dev.adapter_type}</strong> •{' '}
+                      {dev.location}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Última leitura: {formatDateTimeBR(dev.last_seen_at)}
+                    </p>
+                  </div>
+
+                  <button
+                    onClick={() => handleRotateToken(dev.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 shrink-0"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-ces-amberDark" />
+                    Gerar Novo Token
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-6 rounded-xl bg-slate-50 border border-slate-200/60 p-3.5 text-xs text-slate-600">
+            <strong className="text-slate-800">Adaptadores pré-instalados:</strong>
+            <ul className="mt-1 space-y-1 list-disc list-inside text-[11px]">
+              {adapters.map((a) => (
+                <li key={a.name}>
+                  <code className="font-mono font-bold text-ces-greenDark">{a.name}</code>:{' '}
+                  {a.description}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      {/* Histórico Recente da Fila de Notificações */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm">
+        <h3 className="text-base font-extrabold text-slate-900 mb-1">
+          Auditoria de Avisos Enviados (Fila Celery)
+        </h3>
+        <p className="text-xs text-slate-500 mb-4">
+          Últimos disparos realizados pelo worker assíncrono para os responsáveis cadastrados.
+        </p>
+
+        {logs.length === 0 ? (
+          <p className="text-xs text-slate-400 py-4">
+            Nenhuma notificação enfileirada até o momento (módulo opcional desativado por padrão).
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-slate-50 font-bold uppercase text-slate-500 border-b border-slate-100">
+                <tr>
+                  <th className="py-2.5 px-3">Data/Hora</th>
+                  <th className="py-2.5 px-3">Aluno</th>
+                  <th className="py-2.5 px-3">Responsável</th>
+                  <th className="py-2.5 px-3">Status</th>
+                  <th className="py-2.5 px-3">HTTP / Tentativas</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {logs.map((item) => (
+                  <tr key={item.id}>
+                    <td className="py-2.5 px-3">{formatDateTimeBR(item.created_at)}</td>
+                    <td className="py-2.5 px-3 font-bold text-slate-800">
+                      {item.student_name} ({item.event_type === 'ENTRY' ? 'Entrada' : 'Saída'})
+                    </td>
+                    <td className="py-2.5 px-3">
+                      {item.guardian_name} • {item.guardian_phone}
+                    </td>
+                    <td className="py-2.5 px-3 font-bold">{item.status}</td>
+                    <td className="py-2.5 px-3">
+                      {item.response_code || '—'} ({item.attempts}x)
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Modal Novo Dispositivo */}
+      {showDeviceModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl">
+            <h3 className="text-lg font-extrabold text-slate-900">
+              Cadastrar Novo Leitor RFID
+            </h3>
+            <form onSubmit={handleCreateDevice} className="mt-4 space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Código Identificador *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={devCode}
+                  onChange={(e) => setDevCode(e.target.value)}
+                  placeholder="portaria-lateral-02"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Nome Amigável *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={devName}
+                  onChange={(e) => setDevName(e.target.value)}
+                  placeholder="Totem Portão Educação Infantil"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Adaptador de Protocolo
+                </label>
+                <select
+                  value={devAdapter}
+                  onChange={(e) => setDevAdapter(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                >
+                  {adapters.map((a) => (
+                    <option key={a.name} value={a.name}>
+                      {a.name} — {a.description}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  URL de Pull Sync (Opcional — caso acessível via VPN/LAN)
+                </label>
+                <input
+                  type="url"
+                  value={devEndpoint}
+                  onChange={(e) => setDevEndpoint(e.target.value)}
+                  placeholder="http://192.168.1.50:8080"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDeviceModal(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-ces-green px-4 py-2 text-xs font-bold text-white"
+                >
+                  Criar Leitor
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
