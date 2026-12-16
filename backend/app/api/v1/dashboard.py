@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +14,7 @@ from app.api.deps import get_current_user
 from app.api.v1.devices import serialize_device
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.security import derive_bi_readonly_key, verify_bi_readonly_key
 from app.models import (
     AccessEvent,
     AccessEventType,
@@ -42,6 +43,11 @@ from app.services.access_engine import (
     get_or_create_system_settings,
     ingest_canonical_events,
     recalculate_student_day,
+)
+from app.services.bi_dashboard_service import (
+    generate_eod_executive_pdf,
+    generate_eod_executive_xlsx,
+    generate_powerbi_pbids,
 )
 from app.services.export_service import (
     export_events_and_attendance_to_xlsx,
@@ -720,6 +726,147 @@ async def export_report_spreadsheet(
         iter([xlsx_bytes]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/reports/eod-dashboard")
+async def download_end_of_day_dashboard(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    format: str = Query(default="pdf", pattern="^(pdf|xlsx)$"),
+    target_date: date | None = Query(default=None),
+) -> StreamingResponse:
+    """
+    Gera o Dashboard Executivo de Fechamento do Dia para download em 1 clique:
+    - `format=pdf`: Relatório Executivo A4 Paisagem com logo CES, KPIs e gráficos vetoriais.
+    - `format=xlsx`: Pasta Excel com gráficos nativos embutidos na aba 'Dashboard Executivo'
+      + tabelas Star-Schema ('Fato_Movimentacoes', 'Dim_Alunos', 'Resumo_Turmas') prontas
+      para abrir ou importar direto no Microsoft Power BI Desktop.
+    """
+    eff_date = target_date or compute_school_date(datetime.now(UTC))
+    summary = await get_today_dashboard(db=db, _=current_user, target_date=eff_date)
+
+    if format == "pdf":
+        pdf_bytes = generate_eod_executive_pdf(summary)
+        filename = f"dashboard_fechamento_ces_{eff_date}.pdf"
+        return StreamingResponse(
+            iter([pdf_bytes]),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    ev_stmt = (
+        select(AccessEvent)
+        .options(selectinload(AccessEvent.student), selectinload(AccessEvent.device))
+        .where(AccessEvent.school_date == eff_date)
+        .order_by(AccessEvent.occurred_at.asc(), AccessEvent.id.asc())
+    )
+    day_events = list((await db.execute(ev_stmt)).scalars().all())
+    all_students = list(
+        (await db.execute(select(Student).order_by(Student.grade_class, Student.full_name)))
+        .scalars()
+        .all()
+    )
+    xlsx_bytes = generate_eod_executive_xlsx(
+        summary=summary,
+        events=day_events,
+        students=all_students,
+    )
+    filename = f"dashboard_bi_ces_{eff_date}.xlsx"
+    return StreamingResponse(
+        iter([xlsx_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/bi/connection-info")
+async def get_powerbi_connection_info(
+    request: Request,
+    _: Annotated[User, Depends(get_current_user)],
+    days: int = Query(default=30, ge=1, le=365),
+) -> dict[str, str | int]:
+    """
+    Retorna as informações prontas de conexão ao vivo para Microsoft Power BI Desktop
+    e Excel Power Query (Obtendo Dados -> Da Web).
+    """
+    bi_key = derive_bi_readonly_key()
+    base = str(request.base_url).rstrip("/")
+    feed_xlsx_url = f"{base}/api/v1/bi/feed.xlsx?days={days}&bi_key={bi_key}"
+    return {
+        "bi_readonly_key": bi_key,
+        "days_window": days,
+        "powerbi_web_xlsx_url": feed_xlsx_url,
+    }
+
+
+@router.get("/bi/powerbi.pbids")
+async def download_powerbi_pbids_connector(
+    request: Request,
+    _: Annotated[User, Depends(get_current_user)],
+    days: int = Query(default=30, ge=1, le=365),
+    public_origin: str | None = Query(default=None),
+) -> StreamingResponse:
+    """
+    Baixa o arquivo oficial `.pbids` (Microsoft Power BI Data Source).
+    Basta dar 2 cliques no Windows para o Power BI Desktop abrir já conectado às
+    tabelas Fato_Movimentacoes, Dim_Alunos e Resumo_Turmas da escola!
+    """
+    bi_key = derive_bi_readonly_key()
+    origin = (public_origin.strip().rstrip("/") if public_origin else str(request.base_url).rstrip("/"))
+    feed_url = f"{origin}/api/v1/bi/feed.xlsx?days={days}&bi_key={bi_key}"
+    pbids_bytes = generate_powerbi_pbids(feed_url)
+    return StreamingResponse(
+        iter([pbids_bytes]),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": 'attachment; filename="Portaria_CES_Sarom.pbids"'
+        },
+    )
+
+
+@router.get("/bi/feed.xlsx")
+async def powerbi_live_star_schema_feed(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    bi_key: str = Query(..., description="Chave somente-leitura para Power BI / Power Query"),
+    days: int = Query(default=30, ge=1, le=365),
+) -> StreamingResponse:
+    """
+    Feed Star-Schema ao vivo para Microsoft Power BI Desktop ('Obter Dados -> Da Web')
+    contendo o histórico consolidado dos últimos N dias + Dashboard Executivo de hoje.
+    """
+    if not verify_bi_readonly_key(bi_key):
+        raise HTTPException(status_code=401, detail="Chave de integração Power BI inválida.")
+
+    today = compute_school_date(datetime.now(UTC))
+    start_dt = today - timedelta(days=days - 1)
+
+    dummy_admin = User(id=0, email="bi@sarom", full_name="Power BI Feed", hashed_password="", role="bi")
+    summary = await get_today_dashboard(db=db, _=dummy_admin, target_date=today)
+
+    ev_stmt = (
+        select(AccessEvent)
+        .options(selectinload(AccessEvent.student), selectinload(AccessEvent.device))
+        .where(AccessEvent.school_date >= start_dt, AccessEvent.school_date <= today)
+        .order_by(AccessEvent.occurred_at.asc(), AccessEvent.id.asc())
+    )
+    period_events = list((await db.execute(ev_stmt)).scalars().all())
+    all_students = list(
+        (await db.execute(select(Student).order_by(Student.grade_class, Student.full_name)))
+        .scalars()
+        .all()
+    )
+    xlsx_bytes = generate_eod_executive_xlsx(
+        summary=summary,
+        events=period_events,
+        students=all_students,
+    )
+    return StreamingResponse(
+        iter([xlsx_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="feed_powerbi_ces_{start_dt}_{today}.xlsx"'
+        },
     )
 
 

@@ -481,3 +481,50 @@ async def test_early_exit_lock_one_click_ignore_and_forgot_card_lookup(
     assert len(dash_final["hourly_flow"]) >= 13
     assert len(dash_final["class_attendance"]) == 2
     assert any("mochila" in obs["detail"] for obs in dash_final["observations"])
+
+    # 4. Baixar Dashboard Executivo de Fim de Dia em PDF Vetorial
+    pdf_resp = await client.get(
+        "/api/v1/reports/eod-dashboard?format=pdf&target_date=2026-09-10",
+        headers=admin_headers,
+    )
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.headers["content-type"] == "application/pdf"
+    assert pdf_resp.content.startswith(b"%PDF-")
+
+    # 5. Baixar Dashboard Excel com Gráficos Nativos + Star-Schema Power BI
+    import io
+    from openpyxl import load_workbook
+
+    xlsx_resp = await client.get(
+        "/api/v1/reports/eod-dashboard?format=xlsx&target_date=2026-09-10",
+        headers=admin_headers,
+    )
+    assert xlsx_resp.status_code == 200
+    wb = load_workbook(io.BytesIO(xlsx_resp.content))
+    assert wb.sheetnames == [
+        "Dashboard Executivo",
+        "Fato_Movimentacoes",
+        "Dim_Alunos",
+        "Resumo_Turmas",
+    ]
+    assert len(wb["Dashboard Executivo"]._charts) == 2
+
+    # 6. Validar Conector Oficial Microsoft Power BI (.pbids) e Feed Star-Schema ao vivo
+    bi_info = (
+        await client.get("/api/v1/bi/connection-info?days=30", headers=admin_headers)
+    ).json()
+    bi_key = bi_info["bi_readonly_key"]
+
+    pbids_resp = await client.get(
+        "/api/v1/bi/powerbi.pbids?public_origin=https://portaria.cooperativaeducacionalsarom.com",
+        headers=admin_headers,
+    )
+    assert pbids_resp.status_code == 200
+    assert b"portaria.cooperativaeducacionalsarom.com/api/v1/bi/feed.xlsx" in pbids_resp.content
+
+    bad_feed = await client.get("/api/v1/bi/feed.xlsx?bi_key=wrong")
+    assert bad_feed.status_code == 401
+
+    live_feed = await client.get(f"/api/v1/bi/feed.xlsx?bi_key={bi_key}&days=30")
+    assert live_feed.status_code == 200
+    assert live_feed.content[:2] == b"PK"

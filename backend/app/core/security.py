@@ -52,3 +52,23 @@ def verify_device_token(raw_token: str, token_hash: str) -> bool:
 
 def compute_webhook_signature(secret: str, body_bytes: bytes) -> str:
     return hmac.new(secret.encode("utf-8"), body_bytes, hashlib.sha256).hexdigest()
+
+
+def derive_bi_readonly_key() -> str:
+    """
+    Deriva uma chave determinística somente-leitura para integração com
+    Microsoft Power BI / Excel Power Query a partir da SECRET_KEY da escola.
+    """
+    settings = get_settings()
+    digest = hmac.new(
+        settings.SECRET_KEY.encode("utf-8"),
+        b"ces-powerbi-readonly-feed-v1",
+        hashlib.sha256,
+    ).hexdigest()[:36]
+    return f"cesbi_{digest}"
+
+
+def verify_bi_readonly_key(candidate: str | None) -> bool:
+    if not candidate:
+        return False
+    return hmac.compare_digest(candidate.strip(), derive_bi_readonly_key())
