@@ -6,6 +6,7 @@ import {
   Sparkles,
   ChevronLeft,
   ChevronRight,
+  MessageSquare,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -14,11 +15,13 @@ import {
   formatTimeBR,
 } from '../lib/api';
 import {
+  AccessEventItem,
   AccessEventType,
   PaginatedEventsResponse,
   Student,
 } from '../types';
 import { EventBadge } from '../components/EventBadge';
+import { ObservationModal } from '../components/ObservationModal';
 
 function getTodayISO(): string {
   const now = new Date();
@@ -42,6 +45,8 @@ export function ReportsPage() {
   const [report, setReport] = useState<PaginatedEventsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState<'csv' | 'xlsx' | null>(null);
+  const [obsTarget, setObsTarget] = useState<AccessEventItem | null>(null);
+  const [savingObs, setSavingObs] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -103,6 +108,21 @@ export function ReportsPage() {
     }
   };
 
+  const handleSaveObservation = async (note: string) => {
+    if (!obsTarget) return;
+    setSavingObs(true);
+    try {
+      await apiRequest(`/api/v1/events/${obsTarget.id}/operator-action`, {
+        method: 'PATCH',
+        body: JSON.stringify({ observation: note }),
+      });
+      setObsTarget(null);
+      await loadReport();
+    } finally {
+      setSavingObs(false);
+    }
+  };
+
   const totalPages = report
     ? Math.max(1, Math.ceil(report.total / report.page_size))
     : 1;
@@ -112,12 +132,12 @@ export function ReportsPage() {
       {/* Header + Export Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-extrabold text-slate-900">
-            Relatórios de Movimentação & Frequência
-          </h2>
-          <p className="text-sm text-slate-500">
-            Consulte períodos específicos por turma, aluno ou tipo de registro e baixe planilhas Excel (.xlsx) ou CSV.
+          <p className="text-xs font-medium text-slate-500">
+            Histórico Completo & Planilhas Tabulares
           </p>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+            Auditoria de Movimentações
+          </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -264,11 +284,11 @@ export function ReportsPage() {
             <thead className="bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-100">
               <tr>
                 <th className="py-3 px-4">Data / Hora Real</th>
-                <th className="py-3 px-4">Movimentação</th>
+                <th className="py-3 px-4">Estado</th>
                 <th className="py-3 px-4">Aluno</th>
                 <th className="py-3 px-4">Turma</th>
-                <th className="py-3 px-4">Cartão UID</th>
-                <th className="py-3 px-4">Leitor / Origem</th>
+                <th className="py-3 px-4">Observação (Planilha)</th>
+                <th className="py-3 px-4 text-right">Anotar</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
@@ -317,34 +337,41 @@ export function ReportsPage() {
                     <td className="py-3 px-4 text-xs font-semibold text-slate-700">
                       {ev.grade_class || '—'}
                     </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-600">
-                      {ev.card_uid}
-                    </td>
                     <td className="py-3 px-4 text-xs text-slate-600">
-                      <span>{ev.device_name}</span>
+                      {ev.observation ? (
+                        <span className="text-slate-700 font-medium">
+                          {ev.observation}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
                       <div className="flex flex-wrap gap-1 mt-0.5">
                         {ev.is_manual_entry && (
-                          <span className="rounded bg-ces-greenLight text-ces-greenDark px-1.5 text-[10px] font-bold">
+                          <span className="rounded bg-ces-greenLight text-ces-greenDark px-1.5 text-[10px] font-semibold">
                             Sem Cartão
                           </span>
                         )}
                         {ev.is_offline_sync && (
-                          <span className="rounded bg-amber-100 text-amber-800 px-1.5 text-[10px] font-bold">
+                          <span className="rounded bg-amber-100 text-amber-800 px-1.5 text-[10px] font-semibold">
                             Offline Sync
                           </span>
                         )}
                         {ev.recalculated && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-purple-100 text-purple-800 px-1.5 text-[10px] font-bold">
+                          <span className="inline-flex items-center gap-0.5 rounded bg-purple-100 text-purple-800 px-1.5 text-[10px] font-semibold">
                             <Sparkles className="h-2.5 w-2.5" />
                             Recalculado
                           </span>
                         )}
                       </div>
-                      {ev.observation && (
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          Obs: {ev.observation}
-                        </p>
-                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <button
+                        onClick={() => setObsTarget(ev)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:border-slate-300 hover:text-slate-900 transition-colors"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5" />
+                        <span>{ev.observation ? 'Editar' : '+ Observação'}</span>
+                      </button>
                     </td>
                   </tr>
                 ))
@@ -378,6 +405,22 @@ export function ReportsPage() {
           </div>
         )}
       </div>
+
+      <ObservationModal
+        open={Boolean(obsTarget)}
+        studentLabel={obsTarget?.student_name || obsTarget?.card_uid || ''}
+        timeLabel={
+          obsTarget
+            ? `${formatDateOnlyBR(obsTarget.school_date)} ${formatTimeBR(
+                obsTarget.occurred_at
+              )}`
+            : ''
+        }
+        initialValue={obsTarget?.observation || ''}
+        saving={savingObs}
+        onClose={() => setObsTarget(null)}
+        onSave={handleSaveObservation}
+      />
     </div>
   );
 }

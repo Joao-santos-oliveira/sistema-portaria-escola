@@ -72,21 +72,39 @@ export function AnalyticsBiPage() {
     loadPeriodAnalytics();
   }, [loadPeriodAnalytics]);
 
-  const handleDownloadPeriodDashboard = async (format: 'pdf' | 'xlsx') => {
-    setBusy(format);
+  const handleDownloadPeriodPdf = async () => {
+    setBusy('pdf');
     try {
       const params = new URLSearchParams({
         granularity,
-        format,
+        format: 'pdf',
         reference_date: referenceDate,
       });
       if (gradeClass) params.set('grade_class', gradeClass);
 
       await downloadAuthenticatedFile(
         `/api/v1/reports/period-dashboard?${params.toString()}`,
-        format === 'pdf'
-          ? `dashboard_${granularity}_ces_${referenceDate}.pdf`
-          : `dashboard_${granularity}_bi_ces_${referenceDate}.xlsx`
+        `dashboard_${granularity}_ces_${referenceDate}.pdf`
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDownloadAuditXlsx = async () => {
+    if (!data) return;
+    setBusy('xlsx');
+    try {
+      const params = new URLSearchParams({
+        format: 'xlsx',
+        start_date: data.start_date,
+        end_date: data.end_date,
+      });
+      if (gradeClass) params.set('grade_class', gradeClass);
+
+      await downloadAuthenticatedFile(
+        `/api/v1/reports/export?${params.toString()}`,
+        `auditoria_${granularity}_ces_${data.start_date}_${data.end_date}.xlsx`
       );
     } finally {
       setBusy(null);
@@ -405,13 +423,13 @@ export function AnalyticsBiPage() {
             </p>
           </div>
           <button
-            onClick={() => handleDownloadPeriodDashboard('pdf')}
+            onClick={handleDownloadPeriodPdf}
             disabled={busy !== null}
             className="mt-5 w-full rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors disabled:opacity-50"
           >
             {busy === 'pdf'
               ? 'Gerando PDF...'
-              : `Baixar PDF ${granularityNamePt}`}
+              : `Baixar Dashboard PDF (${granularityNamePt})`}
           </button>
         </div>
 
@@ -421,20 +439,20 @@ export function AnalyticsBiPage() {
               <FileSpreadsheet className="h-4 w-4" />
             </div>
             <h3 className="text-sm font-semibold text-slate-900 mt-4">
-              Excel {granularityNamePt} (.xlsx com Gráficos)
+              Planilha de Auditoria (.xlsx)
             </h3>
             <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-              Pasta Excel com gráficos nativos do período + tabelas Série Temporal, Resumo por Turmas e Fato Movimentações.
+              Planilha tabular limpa com cabeçalhos fixos, autofiltros nativos, observações e frequência por aluno do período.
             </p>
           </div>
           <button
-            onClick={() => handleDownloadPeriodDashboard('xlsx')}
-            disabled={busy !== null}
+            onClick={handleDownloadAuditXlsx}
+            disabled={busy !== null || !data}
             className="mt-5 w-full rounded-xl bg-ces-green px-4 py-2.5 text-xs font-semibold text-white hover:bg-ces-greenDark transition-colors disabled:opacity-50"
           >
             {busy === 'xlsx'
-              ? 'Gerando Excel...'
-              : `Baixar Excel ${granularityNamePt}`}
+              ? 'Gerando Planilha...'
+              : `Baixar Auditoria Excel (${granularityNamePt})`}
           </button>
         </div>
 

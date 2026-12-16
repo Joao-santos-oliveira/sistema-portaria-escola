@@ -11,8 +11,6 @@ import {
   Plus,
   X,
   MessageSquare,
-  FileText,
-  FileSpreadsheet,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -28,6 +26,7 @@ import {
   Student,
 } from '../types';
 import { EventBadge } from '../components/EventBadge';
+import { ObservationModal } from '../components/ObservationModal';
 
 type ActiveTab = 'feed' | 'present' | 'notes';
 
@@ -37,11 +36,12 @@ export function DashboardPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [actingId, setActingId] = useState<number | null>(null);
-  const [showDownloadMenu, setShowDownloadMenu] = useState(false);
-  const [downloadingFormat, setDownloadingFormat] = useState<'pdf' | 'xlsx' | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [obsTarget, setObsTarget] = useState<AccessEventItem | null>(null);
 
   // Spotlight clean search: "Registrar aluno sem cartão"
   const [query, setQuery] = useState('');
+  const [manualNote, setManualNote] = useState('');
   const [results, setResults] = useState<ForgotCardStudentLookup[]>([]);
   const [searching, setSearching] = useState(false);
   const [submittingId, setSubmittingId] = useState<number | null>(null);
@@ -111,10 +111,12 @@ export function DashboardPage() {
         body: JSON.stringify({
           student_id: studentId,
           forced_direction: direction,
-          reason: 'Registro nominal na portaria (sem cartão)',
+          reason:
+            manualNote.trim() || 'Registro nominal na portaria (sem cartão)',
         }),
       });
       setQuery('');
+      setManualNote('');
       setResults([]);
       showMessage(
         `${direction === 'ENTRY' ? 'Entrada' : 'Saída'} registrada para ${studentName}.`
@@ -201,19 +203,16 @@ export function DashboardPage() {
     }
   };
 
-  const handleEditObservation = async (ev: AccessEventItem) => {
-    const note = window.prompt(
-      `Observação para ${ev.student_name || ev.card_uid}:`,
-      ev.observation || ''
-    );
-    if (note === null) return;
-    setActingId(ev.id);
+  const handleSaveObservation = async (note: string) => {
+    if (!obsTarget) return;
+    setActingId(obsTarget.id);
     try {
-      await apiRequest(`/api/v1/events/${ev.id}/operator-action`, {
+      await apiRequest(`/api/v1/events/${obsTarget.id}/operator-action`, {
         method: 'PATCH',
         body: JSON.stringify({ observation: note }),
       });
-      showMessage('Observação atualizada.');
+      setObsTarget(null);
+      showMessage('Observação salva na planilha de auditoria.');
       await loadDashboard();
     } finally {
       setActingId(null);
@@ -235,26 +234,19 @@ export function DashboardPage() {
     }
   };
 
-  const handleDownloadEod = async (format: 'pdf' | 'xlsx') => {
-    setDownloadingFormat(format);
-    setShowDownloadMenu(false);
+  const handleDownloadPdf = async () => {
+    setDownloadingPdf(true);
     try {
       const d = data?.school_date || 'hoje';
       await downloadAuthenticatedFile(
-        `/api/v1/reports/eod-dashboard?format=${format}`,
-        format === 'pdf'
-          ? `dashboard_fechamento_ces_${d}.pdf`
-          : `dashboard_bi_ces_${d}.xlsx`
+        '/api/v1/reports/eod-dashboard?format=pdf',
+        `dashboard_fechamento_ces_${d}.pdf`
       );
-      showMessage(
-        format === 'pdf'
-          ? 'Dashboard PDF do dia baixado.'
-          : 'Planilha Executiva (Excel + Power BI) baixada.'
-      );
+      showMessage('Dashboard PDF do dia baixado.');
     } catch (err) {
-      showMessage(err instanceof Error ? err.message : 'Falha ao gerar arquivo.');
+      showMessage(err instanceof Error ? err.message : 'Falha ao gerar PDF.');
     } finally {
-      setDownloadingFormat(null);
+      setDownloadingPdf(false);
     }
   };
 
@@ -311,66 +303,19 @@ export function DashboardPage() {
           </h1>
         </div>
 
-        {/* Botão Elegante de Fechamento do Dia */}
-        <div className="relative">
-          <button
-            onClick={() => setShowDownloadMenu((v) => !v)}
-            disabled={downloadingFormat !== null}
-            className="inline-flex items-center gap-2 rounded-xl bg-ces-green px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-ces-greenDark transition-colors"
-          >
-            <Download className="h-4 w-4" />
-            <span>
-              {downloadingFormat
-                ? 'Gerando fechamento...'
-                : 'Baixar Dashboard do Dia'}
-            </span>
-          </button>
-
-          {showDownloadMenu && (
-            <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white shadow-xl border border-slate-200/80 p-1.5 z-40">
-              <button
-                onClick={() => handleDownloadEod('pdf')}
-                className="w-full flex items-start gap-3 rounded-xl p-3 text-left hover:bg-slate-50 transition-colors"
-              >
-                <FileText className="h-4 w-4 text-ces-green mt-0.5 shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold text-slate-900">
-                    Dashboard Executivo (.PDF)
-                  </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Pronto para diretoria/impressão A4 com gráficos e resumo por turma.
-                  </p>
-                </div>
-              </button>
-
-              <button
-                onClick={() => handleDownloadEod('xlsx')}
-                className="w-full flex items-start gap-3 rounded-xl p-3 text-left hover:bg-slate-50 transition-colors"
-              >
-                <FileSpreadsheet className="h-4 w-4 text-emerald-600 mt-0.5 shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold text-slate-900">
-                    Excel com Gráficos + Power BI (.XLSX)
-                  </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Inclui aba visual com gráficos nativos e modelo estrela para Power BI.
-                  </p>
-                </div>
-              </button>
-
-              <div className="border-t border-slate-100 mt-1 pt-1 px-3 py-2 flex items-center justify-between">
-                <span className="text-[11px] text-slate-400">Conexão ao vivo?</span>
-                <Link
-                  to="/analytics"
-                  onClick={() => setShowDownloadMenu(false)}
-                  className="text-[11px] font-semibold text-ces-green hover:underline"
-                >
-                  Abrir Conector Power BI →
-                </Link>
-              </div>
-            </div>
-          )}
-        </div>
+        {/* Botão Limpo: Dashboard Visual apenas em PDF */}
+        <button
+          onClick={handleDownloadPdf}
+          disabled={downloadingPdf}
+          className="inline-flex items-center gap-2 rounded-xl bg-ces-green px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-ces-greenDark transition-colors"
+        >
+          <Download className="h-4 w-4" />
+          <span>
+            {downloadingPdf
+              ? 'Gerando PDF...'
+              : 'Baixar Dashboard do Dia (PDF)'}
+          </span>
+        </button>
       </div>
 
       {/* =================================================================== */}
@@ -434,7 +379,18 @@ export function DashboardPage() {
                 </button>
               </div>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <div>
+                <div className="px-4 py-2.5 bg-slate-50/80 border-b border-slate-100 flex items-center gap-2">
+                  <MessageSquare className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                  <input
+                    type="text"
+                    value={manualNote}
+                    onChange={(e) => setManualNote(e.target.value)}
+                    placeholder="Observação opcional p/ planilha (ex: Esqueceu cartão, Chegou c/ pai)..."
+                    className="w-full bg-transparent text-xs text-slate-700 placeholder:text-slate-400 focus:outline-none"
+                  />
+                </div>
+                <div className="divide-y divide-slate-100">
                 {results.map((item) => (
                   <div
                     key={item.student_id}
@@ -481,6 +437,7 @@ export function DashboardPage() {
                     </button>
                   </div>
                 ))}
+                </div>
               </div>
             )}
           </div>
@@ -676,11 +633,12 @@ export function DashboardPage() {
 
                           <button
                             disabled={actingId === ev.id}
-                            onClick={() => handleEditObservation(ev)}
-                            title="Observação"
-                            className="p-1 text-slate-400 hover:text-slate-700 rounded"
+                            onClick={() => setObsTarget(ev)}
+                            title="Adicionar ou editar observação para a planilha"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-slate-800 rounded px-1.5 py-0.5"
                           >
                             <MessageSquare className="h-3.5 w-3.5" />
+                            <span>Observação</span>
                           </button>
 
                           {ev.student_id && (
@@ -870,6 +828,16 @@ export function DashboardPage() {
           </div>
         </div>
       )}
+
+      <ObservationModal
+        open={Boolean(obsTarget)}
+        studentLabel={obsTarget?.student_name || obsTarget?.card_uid || ''}
+        timeLabel={obsTarget ? formatTimeBR(obsTarget.occurred_at) : ''}
+        initialValue={obsTarget?.observation || ''}
+        saving={obsTarget !== null && actingId === obsTarget.id}
+        onClose={() => setObsTarget(null)}
+        onSave={handleSaveObservation}
+      />
     </div>
   );
 }
