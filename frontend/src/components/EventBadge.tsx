@@ -5,6 +5,8 @@ import {
   ArrowUpRight,
   CopyCheck,
   HelpCircle,
+  ShieldAlert,
+  Ban,
   UserX,
 } from 'lucide-react';
 
@@ -27,9 +29,19 @@ const CONFIG: Record<
     classes: 'bg-slate-100 text-slate-600 ring-1 ring-slate-400/25',
     Icon: CopyCheck,
   },
+  BLOCKED_EARLY_EXIT: {
+    label: 'Saída Precoce Bloqueada',
+    classes: 'bg-amber-50 text-amber-900 ring-1 ring-amber-500/35',
+    Icon: ShieldAlert,
+  },
+  IGNORED_BY_OPERATOR: {
+    label: 'Ignorado (Engano)',
+    classes: 'bg-slate-100 text-slate-500 line-through ring-1 ring-slate-300',
+    Icon: Ban,
+  },
   UNKNOWN_CARD: {
     label: 'Cartão Não Associado',
-    classes: 'bg-amber-50 text-amber-800 ring-1 ring-amber-500/30',
+    classes: 'bg-orange-50 text-orange-800 ring-1 ring-orange-500/30',
     Icon: HelpCircle,
   },
   IGNORED_INACTIVE: {

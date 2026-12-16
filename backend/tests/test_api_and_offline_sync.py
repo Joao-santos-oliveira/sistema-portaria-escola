@@ -345,3 +345,139 @@ async def test_security_rejects_unauthenticated_requests(client: httpx.AsyncClie
         json={"card_uid": "0005432198"},
     )
     assert bad_token_ingest.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_early_exit_lock_one_click_ignore_and_forgot_card_lookup(
+    client: httpx.AsyncClient,
+    admin_headers: dict[str, str],
+    device_headers: dict[str, str],
+):
+    """
+    Valida os 3 recursos operacionais solicitados:
+    1. Aluno entra às 07:00 e passa o cartão por engano às 07:05 -> bloqueado automaticamente
+       como BLOCKED_EARLY_EXIT (janela padrão de 20 min), mantendo-o PRESENTE!
+    2. Aluno passa o cartão de brincadeira no recreio às 09:30 -> vira EXIT, mas o porteiro clica em
+       1 botão "Ignorar leitura por engano" -> vira IGNORED_BY_OPERATOR e a saída real das 11:40
+       é recalculada automaticamente como EXIT!
+    3. Aluno que esqueceu o cartão em casa é localizado pelo nome em /api/v1/portaria/quick-lookup
+       e registrado nominalmente com observação, aparecendo nos gráficos e observações do Dashboard.
+    """
+    st1 = (
+        await client.post(
+            "/api/v1/students",
+            headers=admin_headers,
+            json={
+                "full_name": "Enzo Canastra",
+                "enrollment_code": "CES-LOCK-01",
+                "grade_class": "6º Ano A",
+                "card_uid": "0007771111",
+            },
+        )
+    ).json()
+
+    st2_no_card = (
+        await client.post(
+            "/api/v1/students",
+            headers=admin_headers,
+            json={
+                "full_name": "Valentina Serra",
+                "enrollment_code": "CES-NOCARD-02",
+                "grade_class": "7º Ano A",
+                "card_uid": None,
+            },
+        )
+    ).json()
+
+    # 1. Enzo passa às 07:00 (ENTRY) e 5 min depois às 07:05 por engano (BLOCKED_EARLY_EXIT)
+    r_0700 = await client.post(
+        "/api/v1/ingest/events",
+        headers=device_headers,
+        json={"event_id": "enzo-0700", "card_uid": "0007771111", "occurred_at": "2026-09-10T07:00:00-03:00"},
+    )
+    assert r_0700.json()["results"][0]["event_type"] == "ENTRY"
+
+    r_0705 = await client.post(
+        "/api/v1/ingest/events",
+        headers=device_headers,
+        json={"event_id": "enzo-0705", "card_uid": "0007771111", "occurred_at": "2026-09-10T07:05:00-03:00"},
+    )
+    assert r_0705.json()["results"][0]["event_type"] == "BLOCKED_EARLY_EXIT"
+
+    # Enzo continua DENTRO da escola!
+    dash_mid = (
+        await client.get("/api/v1/dashboard/today?target_date=2026-09-10", headers=admin_headers)
+    ).json()
+    assert dash_mid["currently_inside_count"] == 1
+    assert dash_mid["blocked_early_exits_today"] == 1
+
+    # 2. No recreio às 09:30 Enzo encosta o cartão por brincadeira (>20min -> EXIT)
+    #    e às 11:40 vai embora de verdade (que viraria ENTRY antes da correção de 1 clique)
+    await client.post(
+        "/api/v1/ingest/events",
+        headers=device_headers,
+        json={"event_id": "enzo-0930-mistake", "card_uid": "0007771111", "occurred_at": "2026-09-10T09:30:00-03:00"},
+    )
+    await client.post(
+        "/api/v1/ingest/events",
+        headers=device_headers,
+        json={"event_id": "enzo-1140-real-exit", "card_uid": "0007771111", "occurred_at": "2026-09-10T11:40:00-03:00"},
+    )
+
+    # Porteiro clica em "Ignorar leitura por engano" no evento das 09:30
+    ev_report = (
+        await client.get(
+            f"/api/v1/reports/events?start_date=2026-09-10&end_date=2026-09-10&student_id={st1['id']}",
+            headers=admin_headers,
+        )
+    ).json()["items"]
+    ev_0930_id = next(e["id"] for e in ev_report if e["external_event_id"] == "enzo-0930-mistake")
+
+    ignore_resp = await client.patch(
+        f"/api/v1/events/{ev_0930_id}/operator-action",
+        headers=admin_headers,
+        json={"is_ignored": True, "observation": "Encostou crachá no recreio por engano"},
+    )
+    assert ignore_resp.status_code == 200
+    assert ignore_resp.json()["event_type"] == "IGNORED_BY_OPERATOR"
+
+    # Agora 11:40 deve ter sido recalculado automaticamente para EXIT!
+    ev_after = (
+        await client.get(
+            f"/api/v1/reports/events?start_date=2026-09-10&end_date=2026-09-10&student_id={st1['id']}",
+            headers=admin_headers,
+        )
+    ).json()["items"]
+    by_ext = {e["external_event_id"]: e for e in ev_after}
+    assert by_ext["enzo-1140-real-exit"]["event_type"] == "EXIT"
+
+    # 3. Valentina esqueceu o cartão -> Portaria busca pelo nome e registra entrada nominal
+    lookup = (
+        await client.get("/api/v1/portaria/quick-lookup?q=Valentina", headers=admin_headers)
+    ).json()
+    assert len(lookup) == 1
+    assert lookup[0]["student_id"] == st2_no_card["id"]
+    assert lookup[0]["suggested_action"] == "ENTRY"
+
+    manual_resp = await client.post(
+        "/api/v1/events/manual",
+        headers=admin_headers,
+        json={
+            "student_id": st2_no_card["id"],
+            "occurred_at": "2026-09-10T07:12:00-03:00",
+            "reason": "Esqueceu o cartão na mochila de educação física",
+        },
+    )
+    assert manual_resp.status_code == 200
+    assert manual_resp.json()["results"][0]["event_type"] == "ENTRY"
+
+    # Verificar métricas profissionais e observações no Dashboard
+    dash_final = (
+        await client.get("/api/v1/dashboard/today?target_date=2026-09-10", headers=admin_headers)
+    ).json()
+    assert dash_final["attendance_rate_today"] == 100.0  # 2 de 2 alunos compareceram
+    assert dash_final["manual_forgot_card_today"] == 1
+    assert dash_final["ignored_by_operator_today"] == 1
+    assert len(dash_final["hourly_flow"]) >= 13
+    assert len(dash_final["class_attendance"]) == 2
+    assert any("mochila" in obs["detail"] for obs in dash_final["observations"])

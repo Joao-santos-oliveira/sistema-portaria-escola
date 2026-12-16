@@ -207,10 +207,10 @@ export function SettingsPage() {
 
           {settings && (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Janela Anti-Ruído / Debounce (segundos)
+                    Debounce Antena (segundos)
                   </label>
                   <input
                     type="number"
@@ -226,18 +226,40 @@ export function SettingsPage() {
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-ces-green focus:outline-none"
                   />
                   <p className="text-[11px] text-slate-400 mt-1">
-                    Leituras repetidas neste intervalo viram ruído sem inverter Entrada/Saída.
+                    Filtra esbarrões seguidos na antena (padrão 45s).
                   </p>
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Alerta Permanência Curta (minutos)
+                    Bloqueio Saída Precoce (min)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={240}
+                    value={settings.entry_exit_lock_minutes}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        entry_exit_lock_minutes: Number(e.target.value),
+                      })
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-ces-green focus:outline-none"
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Impede que passar o cartão por engano (ex: 5 min após entrar) vire Saída.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Alerta Permanência Curta (min)
                   </label>
                   <input
                     type="number"
                     min={1}
-                    max={120}
+                    max={240}
                     value={settings.min_dwell_warning_minutes}
                     onChange={(e) =>
                       setSettings({
@@ -247,6 +269,9 @@ export function SettingsPage() {
                     }
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-ces-green focus:outline-none"
                   />
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Sinaliza saídas antes desse tempo.
+                  </p>
                 </div>
               </div>
 

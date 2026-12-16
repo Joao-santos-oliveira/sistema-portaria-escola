@@ -14,6 +14,8 @@ EVENT_TYPE_PT = {
     AccessEventType.ENTRY: "Entrada",
     AccessEventType.EXIT: "Saída",
     AccessEventType.DUPLICATE: "Repetição / Ruído",
+    AccessEventType.BLOCKED_EARLY_EXIT: "Saída Precoce Bloqueada (Engano)",
+    AccessEventType.IGNORED_BY_OPERATOR: "Ignorado pela Portaria",
     AccessEventType.UNKNOWN_CARD: "Cartão Desconhecido",
     AccessEventType.IGNORED_INACTIVE: "Aluno Inativo",
 }
@@ -39,6 +41,8 @@ def export_events_to_csv(events: Sequence[AccessEvent]) -> bytes:
             "Turma",
             "Cartão UID",
             "Leitor",
+            "Sem Cartão (Manual)",
+            "Observação",
             "Sincronizado Offline",
             "Recalculado Cronologicamente",
         ]
@@ -57,6 +61,8 @@ def export_events_to_csv(events: Sequence[AccessEvent]) -> bytes:
                 ev.student.grade_class if ev.student else "-",
                 ev.card_uid,
                 ev.device.name if ev.device else "-",
+                "Sim" if ev.is_manual_entry else "Não",
+                ev.observation or "-",
                 "Sim" if ev.is_offline_sync else "Não",
                 "Sim" if ev.recalculated else "Não",
             ]
@@ -111,6 +117,8 @@ def export_events_and_attendance_to_xlsx(
         "Turma",
         "Cartão UID",
         "Dispositivo",
+        "Sem Cartão",
+        "Observação",
         "Sync Offline",
         "Recalculado",
     ]
@@ -135,6 +143,8 @@ def export_events_and_attendance_to_xlsx(
             ev.student.grade_class if ev.student else "-",
             ev.card_uid,
             ev.device.name if ev.device else "-",
+            "Sim" if ev.is_manual_entry else "Não",
+            ev.observation or "-",
             "Sim" if ev.is_offline_sync else "Não",
             "Sim" if ev.recalculated else "Não",
         ]

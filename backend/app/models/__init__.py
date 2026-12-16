@@ -28,6 +28,8 @@ class AccessEventType(str, enum.Enum):
     ENTRY = "ENTRY"
     EXIT = "EXIT"
     DUPLICATE = "DUPLICATE"
+    BLOCKED_EARLY_EXIT = "BLOCKED_EARLY_EXIT"
+    IGNORED_BY_OPERATOR = "IGNORED_BY_OPERATOR"
     UNKNOWN_CARD = "UNKNOWN_CARD"
     IGNORED_INACTIVE = "IGNORED_INACTIVE"
 
@@ -154,6 +156,10 @@ class AccessEvent(Base):
         Enum(AccessEventType, native_enum=False, length=32), nullable=False
     )
     forced_direction: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    is_manual_entry: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_ignored: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    observation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    operator_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
     is_offline_sync: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     recalculated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     rapid_turnaround: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -212,7 +218,8 @@ class SystemSetting(Base):
     webhook_url: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     webhook_secret: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     debounce_seconds: Mapped[int] = mapped_column(Integer, default=45, nullable=False)
-    min_dwell_warning_minutes: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    entry_exit_lock_minutes: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    min_dwell_warning_minutes: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     notify_on_entry: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     notify_on_exit: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

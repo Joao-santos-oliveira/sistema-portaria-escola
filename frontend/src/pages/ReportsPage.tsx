@@ -237,6 +237,8 @@ export function ReportsPage() {
               <option value="">Todos os Tipos</option>
               <option value="ENTRY">Somente Entradas</option>
               <option value="EXIT">Somente Saídas</option>
+              <option value="BLOCKED_EARLY_EXIT">Saídas Precoces Bloqueadas</option>
+              <option value="IGNORED_BY_OPERATOR">Ignorados pela Portaria</option>
               <option value="DUPLICATE">Repetições / Ruídos</option>
               <option value="UNKNOWN_CARD">Cartões Desconhecidos</option>
               <option value="IGNORED_INACTIVE">Alunos Inativos</option>
@@ -320,7 +322,12 @@ export function ReportsPage() {
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-600">
                       <span>{ev.device_name}</span>
-                      <div className="flex gap-1 mt-0.5">
+                      <div className="flex flex-wrap gap-1 mt-0.5">
+                        {ev.is_manual_entry && (
+                          <span className="rounded bg-ces-greenLight text-ces-greenDark px-1.5 text-[10px] font-bold">
+                            Sem Cartão
+                          </span>
+                        )}
                         {ev.is_offline_sync && (
                           <span className="rounded bg-amber-100 text-amber-800 px-1.5 text-[10px] font-bold">
                             Offline Sync
@@ -333,6 +340,11 @@ export function ReportsPage() {
                           </span>
                         )}
                       </div>
+                      {ev.observation && (
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Obs: {ev.observation}
+                        </p>
+                      )}
                     </td>
                   </tr>
                 ))

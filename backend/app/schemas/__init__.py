@@ -228,6 +228,11 @@ class AccessEventRead(BaseModel):
     ingested_at: datetime
     school_date: date
     event_type: AccessEventType
+    forced_direction: str | None = None
+    is_manual_entry: bool = False
+    is_ignored: bool = False
+    observation: str | None = None
+    operator_name: str | None = None
     is_offline_sync: bool
     recalculated: bool
     rapid_turnaround: bool
@@ -243,17 +248,71 @@ class PresentStudentItem(BaseModel):
     dwell_minutes: int
 
 
+class HourlyFlowPoint(BaseModel):
+    hour_label: str
+    entries: int
+    exits: int
+
+
+class ClassAttendanceItem(BaseModel):
+    grade_class: str
+    total_students: int
+    attended_today: int
+    currently_inside: int
+    attendance_rate: float
+
+
+class DailyAttendancePoint(BaseModel):
+    school_date: date
+    label: str
+    present_count: int
+    attendance_rate: float
+    forgot_card_count: int
+
+
+class OperationalObservationItem(BaseModel):
+    severity: str  # "info" | "warning" | "highlight"
+    category: str
+    title: str
+    detail: str
+    occurred_at: datetime | None = None
+
+
+class ForgotCardStudentLookup(BaseModel):
+    student_id: int
+    full_name: str
+    enrollment_code: str
+    grade_class: str
+    has_card: bool
+    currently_inside: bool
+    suggested_action: str  # "ENTRY" | "EXIT"
+    last_event_at: datetime | None = None
+    forgot_card_count_30d: int = 0
+
+
 class DashboardSummary(BaseModel):
     school_date: date
     school_timezone: str
     total_active_students: int
     currently_inside_count: int
     unique_students_attended_today: int
+    attendance_rate_today: float
+    avg_attendance_rate_7d: float
+    avg_dwell_minutes_today: int
+    peak_entry_hour: str | None
     entries_today: int
     exits_today: int
     duplicates_today: int
+    blocked_early_exits_today: int
+    ignored_by_operator_today: int
+    manual_forgot_card_today: int
     unknown_cards_today: int
     offline_synced_today: int
+    entry_exit_lock_minutes: int
+    hourly_flow: list[HourlyFlowPoint]
+    class_attendance: list[ClassAttendanceItem]
+    daily_trend: list[DailyAttendancePoint]
+    observations: list[OperationalObservationItem]
     present_students: list[PresentStudentItem]
     recent_events: list[AccessEventRead]
     devices: list[DeviceRead]
@@ -273,7 +332,17 @@ class ManualAccessRecordRequest(BaseModel):
     forced_direction: str | None = Field(
         default=None, description="Optional override: ENTRY or EXIT"
     )
-    reason: str | None = None
+    reason: str | None = Field(
+        default="Esqueceu o cartão RFID em casa", max_length=500
+    )
+
+
+class EventOperatorActionRequest(BaseModel):
+    is_ignored: bool | None = None
+    forced_direction: str | None = Field(
+        default=None, description="AUTO, ENTRY, or EXIT"
+    )
+    observation: str | None = Field(default=None, max_length=500)
 
 
 # ==============================================================================
@@ -286,6 +355,7 @@ class SystemSettingRead(BaseModel):
     webhook_url: str
     webhook_secret: str
     debounce_seconds: int
+    entry_exit_lock_minutes: int
     min_dwell_warning_minutes: int
     notify_on_entry: bool
     notify_on_exit: bool
@@ -297,7 +367,8 @@ class SystemSettingUpdate(BaseModel):
     webhook_url: str | None = None
     webhook_secret: str | None = None
     debounce_seconds: int | None = Field(default=None, ge=5, le=600)
-    min_dwell_warning_minutes: int | None = Field(default=None, ge=1, le=120)
+    entry_exit_lock_minutes: int | None = Field(default=None, ge=0, le=240)
+    min_dwell_warning_minutes: int | None = Field(default=None, ge=1, le=240)
     notify_on_entry: bool | None = None
     notify_on_exit: bool | None = None
 

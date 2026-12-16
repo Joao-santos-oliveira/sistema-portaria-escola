@@ -80,13 +80,16 @@ Para cada evento $e_i$ na ordem cronológica:
 2. **Filtro Anti-Ruído / Debounce (`ACCESS_DEBOUNCE_SECONDS`, padrão `45s`):**
    - Leitores RFID 125 kHz frequentemente disparam 2 a 5 leituras seguidas enquanto a criança segura ou encosta o crachá próximo à antena, ou quando encosta duas vezes para "ter certeza que apitou".
    - Se `last_effective_time` existe e $(e_i.\text{occurred\_at} - \text{last\_effective\_time}) \le \Delta_{\text{debounce}}$, então $e_i$ é classificado como **`DUPLICATE`** (ruído/repetição), mantendo `current_state` e `last_effective_time` inalterados.
-3. **Alternância de Estado dentro do Dia Escolar:**
-   - Se `current_state == OUTSIDE` $\rightarrow$ $e_i$ é classificado como **`ENTRY`**, `current_state` passa a `INSIDE` e `last_effective_time = e_i.occurred_at`.
-   - Se `current_state == INSIDE` $\rightarrow$ $e_i$ é classificado como **`EXIT`**, `current_state` passa a `OUTSIDE` e `last_effective_time = e_i.occurred_at`.
+3. **Alternância de Estado dentro do Dia Escolar com Bloqueio Anti-Engano (`ENTRY_EXIT_LOCK_MINUTES`, padrão `20 min`):**
+   - Se `current_state == OUTSIDE` $\rightarrow$ $e_i$ é classificado como **`ENTRY`**, `current_state` passa a `INSIDE`, `last_entry_time = e_i.occurred_at` e `last_effective_time = e_i.occurred_at`.
+   - Se `current_state == INSIDE`:
+     - Se $(e_i.\text{occurred\_at} - \text{last\_entry\_time}) \le \Delta_{\text{early\_lock}}$ (ex.: o aluno entrou às 07:00 e encostou o cartão por engano às 07:05), o evento é bloqueado automaticamente como **`BLOCKED_EARLY_EXIT`**, preservando `current_state = INSIDE` (se for uma retirada real de emergência pelo responsável, o porteiro confirma em 1 clique no botão *"Confirmar Saída Real"*).
+     - Caso contrário, $e_i$ é classificado como **`EXIT`**, `current_state` passa a `OUTSIDE` e `last_effective_time = e_i.occurred_at`.
 4. **Sinalização de Permanência Curta (`rapid_turnaround`):**
-   - Se uma `EXIT` ocorrer após o debounce (ex.: 2 minutos depois da entrada — pai deixou o aluno e voltou logo em seguida para buscá-lo por imprevisto), o evento é aceito normalmente como `EXIT`, mas recebe um metadado `rapid_turnaround = true` (`< MIN_DWELL_WARNING_MINUTES`) para transparência visual no dashboard da portaria.
-5. **Override Administrativo (Correção Manual Auditada):**
-   - Caso a coordenação precise lançar ou forçar manualmente um sentido específico (`forced_direction`), o motor respeita o sentido fixado naquele evento e propaga o estado resultante para os eventos subsequentes do dia.
+   - Se uma `EXIT` ocorrer após a janela de bloqueio, mas antes de `MIN_DWELL_WARNING_MINUTES` (padrão `30 min`), o evento recebe `rapid_turnaround = true` para transparência visual.
+5. **Desfazer Engano em 1 Clique (`IGNORED_BY_OPERATOR`) e Acesso Nominal Sem Cartão:**
+   - Caso um aluno passe o cartão por brincadeira/engano fora da janela de 20 minutos (ex.: no recreio às 09:30), o porteiro clica em **"Ignorar engano"** na linha do Dashboard (`is_ignored = True`), o que marca o registro como `IGNORED_BY_OPERATOR` e **recalcula imediatamente todas as leituras seguintes daquele dia**.
+   - Quando um aluno esquece o cartão RFID em casa (ou é um aluno recém-matriculado ainda sem crachá), a barra **"Acesso Nominal Rápido (Sem Cartão)"** permite localizá-lo pelo nome/matrícula (ou cadastrá-lo na hora) e registrar Entrada/Saída auditada com observação e contagem de esquecimentos nos últimos 30 dias.
 
 ---
 

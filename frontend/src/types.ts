@@ -2,6 +2,8 @@ export type AccessEventType =
   | 'ENTRY'
   | 'EXIT'
   | 'DUPLICATE'
+  | 'BLOCKED_EARLY_EXIT'
+  | 'IGNORED_BY_OPERATOR'
   | 'UNKNOWN_CARD'
   | 'IGNORED_INACTIVE';
 
@@ -88,6 +90,11 @@ export interface AccessEventItem {
   ingested_at: string;
   school_date: string;
   event_type: AccessEventType;
+  forced_direction?: string | null;
+  is_manual_entry: boolean;
+  is_ignored: boolean;
+  observation: string | null;
+  operator_name: string | null;
   is_offline_sync: boolean;
   recalculated: boolean;
   rapid_turnaround: boolean;
@@ -103,17 +110,71 @@ export interface PresentStudentItem {
   dwell_minutes: number;
 }
 
+export interface HourlyFlowPoint {
+  hour_label: string;
+  entries: number;
+  exits: number;
+}
+
+export interface ClassAttendanceItem {
+  grade_class: string;
+  total_students: number;
+  attended_today: number;
+  currently_inside: number;
+  attendance_rate: number;
+}
+
+export interface DailyAttendancePoint {
+  school_date: string;
+  label: string;
+  present_count: number;
+  attendance_rate: number;
+  forgot_card_count: number;
+}
+
+export interface OperationalObservationItem {
+  severity: 'info' | 'warning' | 'highlight';
+  category: string;
+  title: string;
+  detail: string;
+  occurred_at: string | null;
+}
+
+export interface ForgotCardStudentLookup {
+  student_id: number;
+  full_name: string;
+  enrollment_code: string;
+  grade_class: string;
+  has_card: boolean;
+  currently_inside: boolean;
+  suggested_action: 'ENTRY' | 'EXIT';
+  last_event_at: string | null;
+  forgot_card_count_30d: number;
+}
+
 export interface DashboardSummary {
   school_date: string;
   school_timezone: string;
   total_active_students: number;
   currently_inside_count: number;
   unique_students_attended_today: number;
+  attendance_rate_today: number;
+  avg_attendance_rate_7d: number;
+  avg_dwell_minutes_today: number;
+  peak_entry_hour: string | null;
   entries_today: number;
   exits_today: number;
   duplicates_today: number;
+  blocked_early_exits_today: number;
+  ignored_by_operator_today: number;
+  manual_forgot_card_today: number;
   unknown_cards_today: number;
   offline_synced_today: number;
+  entry_exit_lock_minutes: number;
+  hourly_flow: HourlyFlowPoint[];
+  class_attendance: ClassAttendanceItem[];
+  daily_trend: DailyAttendancePoint[];
+  observations: OperationalObservationItem[];
   present_students: PresentStudentItem[];
   recent_events: AccessEventItem[];
   devices: Device[];
@@ -132,6 +193,7 @@ export interface SystemSettings {
   webhook_url: string;
   webhook_secret: string;
   debounce_seconds: number;
+  entry_exit_lock_minutes: number;
   min_dwell_warning_minutes: number;
   notify_on_entry: boolean;
   notify_on_exit: boolean;

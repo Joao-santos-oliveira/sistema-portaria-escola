@@ -34,7 +34,8 @@ class Settings(BaseSettings):
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/2"
 
     ACCESS_DEBOUNCE_SECONDS: int = 45
-    MIN_DWELL_WARNING_MINUTES: int = 5
+    ENTRY_EXIT_LOCK_MINUTES: int = 20
+    MIN_DWELL_WARNING_MINUTES: int = 30
 
     NOTIFICATIONS_ENABLED_DEFAULT: bool = False
     NOTIFICATION_WEBHOOK_URL: str = ""

@@ -45,6 +45,8 @@ async def update_system_settings(
         sys_settings.webhook_secret = payload.webhook_secret.strip()
     if payload.debounce_seconds is not None:
         sys_settings.debounce_seconds = payload.debounce_seconds
+    if payload.entry_exit_lock_minutes is not None:
+        sys_settings.entry_exit_lock_minutes = payload.entry_exit_lock_minutes
     if payload.min_dwell_warning_minutes is not None:
         sys_settings.min_dwell_warning_minutes = payload.min_dwell_warning_minutes
     if payload.notify_on_entry is not None:

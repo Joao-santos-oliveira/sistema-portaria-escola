@@ -30,6 +30,7 @@ class TimelineNode:
     occurred_at: datetime
     ingested_at: datetime
     forced_direction: str | None = None
+    is_ignored: bool = False
     computed_type: AccessEventType = AccessEventType.ENTRY
     rapid_turnaround: bool = False
 
@@ -46,20 +47,28 @@ def evaluate_daily_timeline(
     *,
     student_is_active: bool,
     debounce_seconds: int = 45,
-    min_dwell_warning_minutes: int = 5,
+    entry_exit_lock_minutes: int = 20,
+    min_dwell_warning_minutes: int = 30,
 ) -> list[TimelineNode]:
     """
-    Função pura e determinística que infere ENTRY / EXIT / DUPLICATE / IGNORED_INACTIVE
-    em uma linha do tempo diária ordenada cronologicamente.
+    Função pura e determinística que infere ENTRY / EXIT / DUPLICATE /
+    BLOCKED_EARLY_EXIT / IGNORED_BY_OPERATOR / IGNORED_INACTIVE em uma linha do tempo
+    diária ordenada cronologicamente.
 
     Propriedades garantidas:
     - Todo dia escolar inicia com o aluno no estado `OUTSIDE`.
+    - Leituras marcadas manualmente pelo operador com `is_ignored=True` recebem
+      `IGNORED_BY_OPERATOR` e não alteram o estado atual nem os timers.
     - Leituras consecutivas dentro de `debounce_seconds` da última transição válida
       são classificadas como `DUPLICATE` (ruído de proximidade 125 kHz) sem inverter estado.
+    - Quando o aluno está `INSIDE`, leituras automáticas ocorridas antes de completar
+      `entry_exit_lock_minutes` desde a última `ENTRY` (ex.: passou às 07:00 e encostou
+      por engano às 07:05) são bloqueadas como `BLOCKED_EARLY_EXIT`, mantendo o aluno `INSIDE`!
+    - Caso um pai realmente precise retirar o aluno dentro da janela de bloqueio, basta
+      a portaria registrar ou converter o evento com `forced_direction="EXIT"`.
     - Suporta múltiplos ciclos no mesmo dia (ex.: turno manhã + contraturno tarde).
-    - Sinaliza `rapid_turnaround=True` quando uma saída legítima (> debounce) ocorre
+    - Sinaliza `rapid_turnaround=True` quando uma saída legítima (> lock) ocorre
       em menos de `min_dwell_warning_minutes` após a entrada.
-    - Respeita `forced_direction` (`ENTRY` ou `EXIT`) caso haja ajuste administrativo.
     """
     ordered = sorted(
         nodes,
@@ -78,7 +87,9 @@ def evaluate_daily_timeline(
 
     state = "OUTSIDE"
     last_effective_at: datetime | None = None
+    last_entry_at: datetime | None = None
     debounce_delta = timedelta(seconds=max(0, debounce_seconds))
+    early_exit_lock_delta = timedelta(minutes=max(0, entry_exit_lock_minutes))
     min_dwell_delta = timedelta(minutes=max(0, min_dwell_warning_minutes))
 
     for node in ordered:
@@ -88,15 +99,21 @@ def evaluate_daily_timeline(
             else node.occurred_at.replace(tzinfo=UTC)
         )
 
+        if node.is_ignored:
+            node.computed_type = AccessEventType.IGNORED_BY_OPERATOR
+            node.rapid_turnaround = False
+            continue
+
         if node.forced_direction in ("ENTRY", "EXIT"):
             if node.forced_direction == "ENTRY":
                 node.computed_type = AccessEventType.ENTRY
                 node.rapid_turnaround = False
                 state = "INSIDE"
+                last_entry_at = occ
             else:
                 node.computed_type = AccessEventType.EXIT
                 node.rapid_turnaround = bool(
-                    last_effective_at and (occ - last_effective_at) < min_dwell_delta
+                    last_entry_at and (occ - last_entry_at) < min_dwell_delta
                 )
                 state = "OUTSIDE"
             last_effective_at = occ
@@ -111,11 +128,22 @@ def evaluate_daily_timeline(
             node.computed_type = AccessEventType.ENTRY
             node.rapid_turnaround = False
             state = "INSIDE"
+            last_entry_at = occ
             last_effective_at = occ
         else:
+            # Aluno está INSIDE: verificar bloqueio anti-engano de saída precoce (ex.: 07:00 -> 07:05)
+            if (
+                early_exit_lock_delta.total_seconds() > 0
+                and last_entry_at is not None
+                and (occ - last_entry_at) <= early_exit_lock_delta
+            ):
+                node.computed_type = AccessEventType.BLOCKED_EARLY_EXIT
+                node.rapid_turnaround = False
+                continue
+
             node.computed_type = AccessEventType.EXIT
             node.rapid_turnaround = bool(
-                last_effective_at and (occ - last_effective_at) < min_dwell_delta
+                last_entry_at and (occ - last_entry_at) < min_dwell_delta
             )
             state = "OUTSIDE"
             last_effective_at = occ
@@ -134,6 +162,7 @@ async def get_or_create_system_settings(db: AsyncSession) -> SystemSetting:
             webhook_url=settings_cfg.NOTIFICATION_WEBHOOK_URL,
             webhook_secret=settings_cfg.NOTIFICATION_WEBHOOK_SECRET,
             debounce_seconds=settings_cfg.ACCESS_DEBOUNCE_SECONDS,
+            entry_exit_lock_minutes=settings_cfg.ENTRY_EXIT_LOCK_MINUTES,
             min_dwell_warning_minutes=settings_cfg.MIN_DWELL_WARNING_MINUTES,
             notify_on_entry=True,
             notify_on_exit=True,
@@ -149,13 +178,14 @@ async def recalculate_student_day(
     student: Student,
     school_date: date,
     debounce_seconds: int,
+    entry_exit_lock_minutes: int,
     min_dwell_warning_minutes: int,
     newly_inserted_ids: set[str] | None = None,
 ) -> bool:
     """
     Recalcula cronologicamente todos os eventos de um aluno em uma data escolar.
     Retorna `True` se algum evento preexistente teve sua classificação alterada
-    (ex.: chegada de lote offline atrasado que reclassificou uma leitura posterior).
+    (ex.: chegada de lote offline atrasado ou ação de ignorar leitura por engano).
     """
     stmt = (
         select(AccessEvent)
@@ -176,6 +206,7 @@ async def recalculate_student_day(
             occurred_at=ev.occurred_at,
             ingested_at=ev.ingested_at,
             forced_direction=ev.forced_direction,
+            is_ignored=ev.is_ignored,
         )
         for ev in day_events
     ]
@@ -184,6 +215,7 @@ async def recalculate_student_day(
         nodes,
         student_is_active=student.is_active,
         debounce_seconds=debounce_seconds,
+        entry_exit_lock_minutes=entry_exit_lock_minutes,
         min_dwell_warning_minutes=min_dwell_warning_minutes,
     )
     eval_map = {n.key: n for n in evaluated}
@@ -338,6 +370,11 @@ async def ingest_canonical_events(
             )
         )
 
+        raw_meta = item.raw_payload or {}
+        is_manual = bool(raw_meta.get("manual_entry", False))
+        obs_text = raw_meta.get("reason") if is_manual else None
+        op_name = raw_meta.get("operator_name") if is_manual else None
+
         db_event = AccessEvent(
             device_id=device.id,
             external_event_id=item.external_event_id,
@@ -349,6 +386,10 @@ async def ingest_canonical_events(
             school_date=school_dt,
             event_type=initial_type,
             forced_direction=item.forced_direction,
+            is_manual_entry=is_manual,
+            is_ignored=False,
+            observation=obs_text,
+            operator_name=op_name,
             is_offline_sync=is_offline,
             recalculated=False,
             rapid_turnaround=False,
@@ -382,6 +423,7 @@ async def ingest_canonical_events(
             student=student,
             school_date=school_dt,
             debounce_seconds=sys_settings.debounce_seconds,
+            entry_exit_lock_minutes=sys_settings.entry_exit_lock_minutes,
             min_dwell_warning_minutes=sys_settings.min_dwell_warning_minutes,
             newly_inserted_ids=newly_inserted_keys,
         )
