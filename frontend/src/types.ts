@@ -188,6 +188,53 @@ export interface PaginatedEventsResponse {
   items: AccessEventItem[];
 }
 
+export type PeriodGranularity = 'daily' | 'weekly' | 'monthly' | 'annual';
+
+export interface PeriodSeriesPoint {
+  label: string;
+  entries: number;
+  exits: number;
+  unique_students: number;
+  attendance_rate: number;
+}
+
+export interface PeriodClassSummaryItem {
+  grade_class: string;
+  total_students: number;
+  school_days_count: number;
+  total_attendances: number;
+  avg_attendance_rate: number;
+  manual_forgot_card_count: number;
+}
+
+export interface PeriodStudentHighlightItem {
+  student_id: number;
+  full_name: string;
+  grade_class: string;
+  days_present: number;
+  attendance_rate: number;
+  forgot_card_count: number;
+}
+
+export interface PeriodAnalyticsResponse {
+  granularity: PeriodGranularity;
+  period_label: string;
+  start_date: string;
+  end_date: string;
+  school_days_in_period: number;
+  total_active_students: number;
+  avg_attendance_rate: number;
+  total_entries: number;
+  total_exits: number;
+  total_manual_forgot_card: number;
+  total_blocked_early_exits: number;
+  total_offline_synced: number;
+  series: PeriodSeriesPoint[];
+  class_breakdown: PeriodClassSummaryItem[];
+  top_forgot_card_students: PeriodStudentHighlightItem[];
+  observations: OperationalObservationItem[];
+}
+
 export interface SystemSettings {
   notifications_enabled: boolean;
   webhook_url: string;

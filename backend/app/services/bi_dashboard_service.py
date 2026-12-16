@@ -25,7 +25,7 @@ from reportlab.platypus import (
 
 from app.core.config import get_settings
 from app.models import AccessEvent, Student
-from app.schemas import DashboardSummary
+from app.schemas import DashboardSummary, PeriodAnalyticsResponse
 from app.services.export_service import EVENT_TYPE_PT
 
 LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "logo-ces.png"
@@ -623,3 +623,507 @@ def generate_powerbi_pbids(feed_url: str) -> bytes:
         ],
     }
     return json.dumps(pbids_doc, indent=2, ensure_ascii=False).encode("utf-8")
+
+
+# ==============================================================================
+# 4. DASHBOARDS EXECUTIVOS POR PERÍODO (DIÁRIO, SEMANAL, MENSAL E ANUAL)
+# ==============================================================================
+GRANULARITY_PT = {
+    "daily": "Diário",
+    "weekly": "Semanal",
+    "monthly": "Mensal",
+    "annual": "Anual",
+}
+
+
+def generate_period_executive_pdf(analytics: PeriodAnalyticsResponse) -> bytes:
+    """
+    Gera Dashboard Executivo em PDF A4 Paisagem para recortes Semanal, Mensal,
+    Anual ou Diário, com KPIs consolidados, gráficos vetoriais e ranking por turma.
+    """
+    buf = io.BytesIO()
+    g_label = GRANULARITY_PT.get(analytics.granularity, analytics.granularity.title())
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=landscape(A4),
+        leftMargin=14 * mm,
+        rightMargin=14 * mm,
+        topMargin=12 * mm,
+        bottomMargin=12 * mm,
+        title=f"Dashboard {g_label} - {analytics.period_label}",
+    )
+
+    ces_green = colors.HexColor("#1B6B3A")
+    ces_amber = colors.HexColor("#F5A623")
+    sky_blue = colors.HexColor("#0284C7")
+    slate_900 = colors.HexColor("#0F172A")
+    slate_600 = colors.HexColor("#475569")
+    slate_200 = colors.HexColor("#E2E8F0")
+    slate_50 = colors.HexColor("#F8FAFC")
+
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "CesPeriodTitle",
+        parent=styles["Heading1"],
+        fontName="Helvetica-Bold",
+        fontSize=15.5,
+        leading=19,
+        textColor=slate_900,
+        spaceAfter=2,
+    )
+    sub_style = ParagraphStyle(
+        "CesPeriodSub",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9,
+        leading=12,
+        textColor=slate_600,
+    )
+    section_style = ParagraphStyle(
+        "CesPeriodSec",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=10,
+        leading=13,
+        textColor=ces_green,
+        spaceBefore=5,
+        spaceAfter=3,
+    )
+
+    elements = []
+    now_br = datetime.now(UTC).astimezone(get_settings().school_tz).strftime("%d/%m/%Y às %H:%M")
+
+    header_left = [
+        Paragraph(f"Dashboard Executivo {g_label} — {analytics.period_label}", title_style),
+        Paragraph(
+            f"Cooperativa Educacional Sarom (CES) • Período: "
+            f"<b>{analytics.start_date.strftime('%d/%m/%Y')} a {analytics.end_date.strftime('%d/%m/%Y')}</b> "
+            f"({analytics.school_days_in_period} dias letivos c/ registro) • Emitido em {now_br}",
+            sub_style,
+        ),
+    ]
+
+    if LOGO_PATH.exists():
+        logo_img = RLImage(str(LOGO_PATH), width=28 * mm, height=16 * mm, kind="proportional")
+        header_tbl = Table([[logo_img, header_left]], colWidths=[34 * mm, 235 * mm])
+    else:
+        header_tbl = Table([[header_left]], colWidths=[269 * mm])
+
+    header_tbl.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("LINEBELOW", (0, 0), (-1, 0), 1.2, ces_green),
+            ]
+        )
+    )
+    elements.append(header_tbl)
+    elements.append(Spacer(1, 5 * mm))
+
+    def _kpi_box(label: str, value: str, caption: str) -> Drawing:
+        d = Drawing(51 * mm, 20 * mm)
+        d.add(
+            Rect(
+                0,
+                0,
+                51 * mm,
+                20 * mm,
+                rx=4,
+                ry=4,
+                fillColor=slate_50,
+                strokeColor=slate_200,
+                strokeWidth=0.8,
+            )
+        )
+        d.add(
+            String(
+                4 * mm,
+                14.8 * mm,
+                label.upper(),
+                fontName="Helvetica-Bold",
+                fontSize=6.8,
+                fillColor=slate_600,
+            )
+        )
+        d.add(
+            String(
+                4 * mm,
+                7.5 * mm,
+                value,
+                fontName="Helvetica-Bold",
+                fontSize=14.5,
+                fillColor=slate_900,
+            )
+        )
+        d.add(
+            String(
+                4 * mm,
+                2.5 * mm,
+                caption,
+                fontName="Helvetica",
+                fontSize=6.8,
+                fillColor=slate_600,
+            )
+        )
+        return d
+
+    kpi_row = [
+        _kpi_box(
+            "Frequência Média",
+            f"{analytics.avg_attendance_rate:.1f}%",
+            f"{analytics.total_active_students} alunos ativos",
+        ),
+        _kpi_box(
+            "Dias Letivos Ativos",
+            str(analytics.school_days_in_period),
+            f"Recorte {g_label}",
+        ),
+        _kpi_box(
+            "Total de Entradas",
+            str(analytics.total_entries),
+            f"{analytics.total_manual_forgot_card} sem cartão",
+        ),
+        _kpi_box(
+            "Total de Saídas",
+            str(analytics.total_exits),
+            f"{analytics.total_offline_synced} sync offline",
+        ),
+        _kpi_box(
+            "Enganos Bloqueados",
+            str(analytics.total_blocked_early_exits),
+            "Proteção anti-saída precoce",
+        ),
+    ]
+    kpi_table = Table([kpi_row], colWidths=[53.8 * mm] * 5)
+    kpi_table.setStyle(TableStyle([("ALIGN", (0, 0), (-1, -1), "CENTER")]))
+    elements.append(kpi_table)
+    elements.append(Spacer(1, 5 * mm))
+
+    # Gráficos Vetoriais
+    series_pts = analytics.series or []
+    # Limitar rótulos para caber perfeitamente no gráfico mensal (ex.: mostrar até 16 pontos ou todos)
+    flow_drawing = Drawing(140 * mm, 56 * mm)
+    flow_drawing.add(
+        String(
+            0,
+            51 * mm,
+            f"Evolução de Entradas e Saídas ({analytics.period_label})",
+            fontName="Helvetica-Bold",
+            fontSize=9,
+            fillColor=slate_900,
+        )
+    )
+    bc_series = VerticalBarChart()
+    bc_series.x = 8 * mm
+    bc_series.y = 8 * mm
+    bc_series.width = 128 * mm
+    bc_series.height = 38 * mm
+    ent_vals = [p.entries for p in series_pts] or [0]
+    ext_vals = [p.exits for p in series_pts] or [0]
+    bc_series.data = [ent_vals, ext_vals]
+    bc_series.categoryAxis.categoryNames = [p.label for p in series_pts] or ["—"]
+    bc_series.categoryAxis.labels.fontName = "Helvetica"
+    bc_series.categoryAxis.labels.fontSize = 6 if len(series_pts) > 15 else 7
+    bc_series.valueAxis.valueMin = 0
+    max_sv = max([1, *ent_vals, *ext_vals])
+    bc_series.valueAxis.valueMax = max_sv + max(1, int(max_sv * 0.2))
+    bc_series.valueAxis.labels.fontSize = 7
+    bc_series.bars[0].fillColor = ces_green
+    bc_series.bars[0].strokeColor = None
+    bc_series.bars[1].fillColor = sky_blue
+    bc_series.bars[1].strokeColor = None
+    flow_drawing.add(bc_series)
+
+    cls_items = analytics.class_breakdown or []
+    cls_drawing = Drawing(122 * mm, 56 * mm)
+    cls_drawing.add(
+        String(
+            0,
+            51 * mm,
+            "Frequência Média por Turma no Período (%)",
+            fontName="Helvetica-Bold",
+            fontSize=9,
+            fillColor=slate_900,
+        )
+    )
+    bc_cls = VerticalBarChart()
+    bc_cls.x = 9 * mm
+    bc_cls.y = 8 * mm
+    bc_cls.width = 110 * mm
+    bc_cls.height = 38 * mm
+    bc_cls.data = [[c.avg_attendance_rate for c in cls_items[:12]] or [0]]
+    bc_cls.categoryAxis.categoryNames = [c.grade_class for c in cls_items[:12]] or ["Geral"]
+    bc_cls.categoryAxis.labels.fontName = "Helvetica"
+    bc_cls.categoryAxis.labels.fontSize = 6.5
+    bc_cls.valueAxis.valueMin = 0
+    bc_cls.valueAxis.valueMax = 100
+    bc_cls.valueAxis.valueStep = 25
+    bc_cls.valueAxis.labels.fontSize = 7
+    bc_cls.bars[0].fillColor = ces_amber
+    bc_cls.bars[0].strokeColor = None
+    cls_drawing.add(bc_cls)
+
+    charts_tbl = Table([[flow_drawing, cls_drawing]], colWidths=[144 * mm, 125 * mm])
+    charts_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    elements.append(charts_tbl)
+    elements.append(Spacer(1, 3 * mm))
+
+    elements.append(
+        Paragraph("Desempenho por Turma & Destaques Operacionais do Período", section_style)
+    )
+
+    cls_rows = [["Turma", "Alunos", "Presenças Acum.", "Média (%)", "Sem Cartão"]]
+    for c in cls_items[:8]:
+        cls_rows.append(
+            [
+                c.grade_class,
+                str(c.total_students),
+                str(c.total_attendances),
+                f"{c.avg_attendance_rate:.1f}%",
+                str(c.manual_forgot_card_count),
+            ]
+        )
+    if len(cls_rows) == 1:
+        cls_rows.append(["Sem dados", "0", "0", "0.0%", "0"])
+
+    t_cls = Table(cls_rows, colWidths=[36 * mm, 20 * mm, 30 * mm, 24 * mm, 24 * mm])
+    t_cls.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), ces_green),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, slate_50]),
+                ("GRID", (0, 0), (-1, -1), 0.4, slate_200),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]
+        )
+    )
+
+    obs_lines = []
+    for obs in (analytics.observations or [])[:5]:
+        obs_lines.append(
+            Paragraph(
+                f"• <b>[{obs.category}] {obs.title}:</b> {obs.detail}",
+                ParagraphStyle(
+                    "PeriodObs",
+                    parent=sub_style,
+                    fontSize=7.8,
+                    leading=10.5,
+                    spaceAfter=2.5,
+                ),
+            )
+        )
+    if not obs_lines:
+        obs_lines.append(
+            Paragraph("• Nenhuma observação registrada neste período.", sub_style)
+        )
+
+    bottom_tbl = Table([[t_cls, obs_lines]], colWidths=[140 * mm, 129 * mm])
+    bottom_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    elements.append(bottom_tbl)
+
+    doc.build(elements)
+    return buf.getvalue()
+
+
+def generate_period_executive_xlsx(
+    analytics: PeriodAnalyticsResponse,
+    events: Sequence[AccessEvent],
+    students: Sequence[Student],
+) -> bytes:
+    """
+    Gera pasta Excel (.xlsx) para recortes Diário, Semanal, Mensal ou Anual com:
+    - Aba 1 'Dashboard Executivo': KPIs + 2 Gráficos Nativos do Excel;
+    - Aba 2 'Serie_Periodo': Dados consolidados da curva temporal;
+    - Aba 3 'Resumo_Turmas': Frequência consolidada da Ed. Infantil ao 3º EM;
+    - Aba 4 'Fato_Movimentacoes' & Aba 5 'Dim_Alunos': Star-Schema pronto para Power BI.
+    """
+    wb = Workbook()
+    g_label = GRANULARITY_PT.get(analytics.granularity, analytics.granularity.title())
+
+    ces_green = PatternFill(start_color="1B6B3A", end_color="1B6B3A", fill_type="solid")
+    soft_bg = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    kpi_bg = PatternFill(start_color="ECFDF5", end_color="ECFDF5", fill_type="solid")
+    header_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    title_font = Font(name="Calibri", size=14, bold=True, color="1B6B3A")
+    kpi_val_font = Font(name="Calibri", size=15, bold=True, color="0F172A")
+    kpi_lbl_font = Font(name="Calibri", size=9, bold=True, color="475569")
+    thin_border = Border(
+        left=Side(style="thin", color="E2E8F0"),
+        right=Side(style="thin", color="E2E8F0"),
+        top=Side(style="thin", color="E2E8F0"),
+        bottom=Side(style="thin", color="E2E8F0"),
+    )
+
+    ws_dash = wb.active
+    ws_dash.title = "Dashboard Executivo"
+    ws_dash.views.sheetView[0].showGridLines = False
+
+    ws_dash["B2"] = f"DASHBOARD {g_label.upper()} — {analytics.period_label}"
+    ws_dash["B2"].font = title_font
+    ws_dash["B3"] = (
+        f"Cooperativa Educacional Sarom (CES) • {analytics.start_date.strftime('%d/%m/%Y')} "
+        f"a {analytics.end_date.strftime('%d/%m/%Y')} ({analytics.school_days_in_period} dias letivos)"
+    )
+    ws_dash["B3"].font = Font(name="Calibri", size=10, italic=True, color="64748B")
+
+    kpis = [
+        ("B", "FREQUÊNCIA MÉDIA", f"{analytics.avg_attendance_rate:.1f}%"),
+        ("D", "DIAS LETIVOS", analytics.school_days_in_period),
+        ("F", "TOTAL ENTRADAS", analytics.total_entries),
+        ("H", "TOTAL SAÍDAS", analytics.total_exits),
+        ("J", "SEM CARTÃO RFID", analytics.total_manual_forgot_card),
+    ]
+    for col_letter, lbl, val in kpis:
+        ws_dash[f"{col_letter}5"] = lbl
+        ws_dash[f"{col_letter}5"].font = kpi_lbl_font
+        ws_dash[f"{col_letter}5"].fill = kpi_bg
+        ws_dash[f"{col_letter}5"].border = thin_border
+        ws_dash[f"{col_letter}6"] = val
+        ws_dash[f"{col_letter}6"].font = kpi_val_font
+        ws_dash[f"{col_letter}6"].fill = kpi_bg
+        ws_dash[f"{col_letter}6"].border = thin_border
+        ws_dash.column_dimensions[col_letter].width = 20
+
+    # Aba Serie_Periodo (e referência para o Gráfico 1)
+    ws_ser = wb.create_sheet(title="Serie_Periodo")
+    ws_ser.append(["Período", "Entradas", "Saídas", "Alunos Únicos", "Frequência (%)"])
+    for col_idx in range(1, 6):
+        ws_ser.cell(row=1, column=col_idx).fill = ces_green
+        ws_ser.cell(row=1, column=col_idx).font = header_font
+
+    for pt in analytics.series:
+        ws_ser.append([pt.label, pt.entries, pt.exits, pt.unique_students, pt.attendance_rate])
+
+    if analytics.series:
+        c1 = BarChart()
+        c1.type = "col"
+        c1.style = 10
+        c1.title = f"Movimentações — {analytics.period_label}"
+        d_ref = Reference(ws_ser, min_col=2, min_row=1, max_col=3, max_row=1 + len(analytics.series))
+        cat_ref = Reference(ws_ser, min_col=1, min_row=2, max_row=1 + len(analytics.series))
+        c1.add_data(d_ref, titles_from_data=True)
+        c1.set_categories(cat_ref)
+        c1.width = 16
+        c1.height = 10
+        ws_dash.add_chart(c1, "B8")
+
+    # Aba Resumo_Turmas (e referência para o Gráfico 2)
+    ws_cls = wb.create_sheet(title="Resumo_Turmas")
+    ws_cls.append(
+        ["Turma", "Alunos Matriculados", "Presenças Acumuladas", "Frequência Média (%)", "Passagens Sem Cartão"]
+    )
+    for col_idx in range(1, 6):
+        ws_cls.cell(row=1, column=col_idx).fill = ces_green
+        ws_cls.cell(row=1, column=col_idx).font = header_font
+
+    for c_item in analytics.class_breakdown:
+        ws_cls.append(
+            [
+                c_item.grade_class,
+                c_item.total_students,
+                c_item.total_attendances,
+                c_item.avg_attendance_rate,
+                c_item.manual_forgot_card_count,
+            ]
+        )
+
+    if analytics.class_breakdown:
+        c2 = BarChart()
+        c2.type = "col"
+        c2.style = 11
+        c2.title = "Frequência Média por Turma (%)"
+        d_ref2 = Reference(
+            ws_cls, min_col=4, min_row=1, max_col=4, max_row=1 + len(analytics.class_breakdown)
+        )
+        cat_ref2 = Reference(
+            ws_cls, min_col=1, min_row=2, max_row=1 + len(analytics.class_breakdown)
+        )
+        c2.add_data(d_ref2, titles_from_data=True)
+        c2.set_categories(cat_ref2)
+        c2.width = 14
+        c2.height = 10
+        ws_dash.add_chart(c2, "G8")
+
+    # Aba Fato_Movimentacoes
+    ws_fact = wb.create_sheet(title="Fato_Movimentacoes")
+    fact_headers = [
+        "event_id",
+        "school_date",
+        "occurred_at_local",
+        "hour_of_day",
+        "event_type_code",
+        "event_type_label",
+        "student_id",
+        "enrollment_code",
+        "student_name",
+        "grade_class",
+        "card_uid",
+        "is_manual_forgot_card",
+        "is_offline_sync",
+        "observation",
+    ]
+    ws_fact.append(fact_headers)
+    for col_idx in range(1, len(fact_headers) + 1):
+        ws_fact.cell(row=1, column=col_idx).fill = ces_green
+        ws_fact.cell(row=1, column=col_idx).font = header_font
+
+    for ev in events:
+        loc = _to_local_dt(ev.occurred_at)
+        ws_fact.append(
+            [
+                ev.id,
+                ev.school_date.isoformat(),
+                loc.strftime("%Y-%m-%d %H:%M:%S"),
+                loc.hour,
+                ev.event_type.value,
+                EVENT_TYPE_PT.get(ev.event_type, ev.event_type.value),
+                ev.student_id,
+                ev.student.enrollment_code if ev.student else None,
+                ev.student.full_name if ev.student else "Não vinculado",
+                ev.student.grade_class if ev.student else None,
+                ev.card_uid,
+                1 if ev.is_manual_entry else 0,
+                1 if ev.is_offline_sync else 0,
+                ev.observation or "",
+            ]
+        )
+
+    # Aba Dim_Alunos
+    ws_dim = wb.create_sheet(title="Dim_Alunos")
+    dim_headers = ["student_id", "enrollment_code", "full_name", "grade_class", "has_rfid_card", "card_uid", "is_active"]
+    ws_dim.append(dim_headers)
+    for col_idx in range(1, len(dim_headers) + 1):
+        ws_dim.cell(row=1, column=col_idx).fill = ces_green
+        ws_dim.cell(row=1, column=col_idx).font = header_font
+
+    for st in students:
+        ws_dim.append(
+            [
+                st.id,
+                st.enrollment_code,
+                st.full_name,
+                st.grade_class,
+                "Sim" if st.card_uid else "Não",
+                st.card_uid or "",
+                "Ativo" if st.is_active else "Inativo",
+            ]
+        )
+
+    for ws in (ws_ser, ws_cls, ws_fact, ws_dim):
+        for col in ws.columns:
+            letter = get_column_letter(col[0].column)
+            max_len = max((len(str(cell.value or "")) for cell in col), default=12)
+            ws.column_dimensions[letter].width = min(max(max_len + 3, 13), 38)
+            for cell in col[1:]:
+                cell.border = thin_border
+                cell.fill = soft_bg
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()

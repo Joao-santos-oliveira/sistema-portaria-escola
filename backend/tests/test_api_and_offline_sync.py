@@ -528,3 +528,27 @@ async def test_early_exit_lock_one_click_ignore_and_forgot_card_lookup(
     live_feed = await client.get(f"/api/v1/bi/feed.xlsx?bi_key={bi_key}&days=30")
     assert live_feed.status_code == 200
     assert live_feed.content[:2] == b"PK"
+
+    # 7. Validar Dashboards e Exportações Semanal, Mensal e Anual
+    for gran, expected_points in (("weekly", 6), ("monthly", 26), ("annual", 12)):
+        p_res = await client.get(
+            f"/api/v1/analytics/period?granularity={gran}&reference_date=2026-09-10",
+            headers=admin_headers,
+        )
+        assert p_res.status_code == 200
+        p_json = p_res.json()
+        assert p_json["granularity"] == gran
+        assert p_json["avg_attendance_rate"] == 100.0
+        assert len(p_json["series"]) >= expected_points
+
+        p_pdf = await client.get(
+            f"/api/v1/reports/period-dashboard?granularity={gran}&format=pdf&reference_date=2026-09-10",
+            headers=admin_headers,
+        )
+        assert p_pdf.status_code == 200 and p_pdf.content.startswith(b"%PDF-")
+
+        p_xlsx = await client.get(
+            f"/api/v1/reports/period-dashboard?granularity={gran}&format=xlsx&reference_date=2026-09-10",
+            headers=admin_headers,
+        )
+        assert p_xlsx.status_code == 200 and p_xlsx.content[:2] == b"PK"

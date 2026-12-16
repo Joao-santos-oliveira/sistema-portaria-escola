@@ -1,3 +1,4 @@
+import calendar
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
@@ -36,6 +37,10 @@ from app.schemas import (
     ManualAccessRecordRequest,
     OperationalObservationItem,
     PaginatedEventsResponse,
+    PeriodAnalyticsResponse,
+    PeriodClassSummaryItem,
+    PeriodSeriesPoint,
+    PeriodStudentHighlightItem,
     PresentStudentItem,
     UnknownCardReadSchema,
 )
@@ -48,6 +53,8 @@ from app.services.access_engine import (
 from app.services.bi_dashboard_service import (
     generate_eod_executive_pdf,
     generate_eod_executive_xlsx,
+    generate_period_executive_pdf,
+    generate_period_executive_xlsx,
     generate_powerbi_pbids,
 )
 from app.services.export_service import (
@@ -870,6 +877,391 @@ async def powerbi_live_star_schema_feed(
         headers={
             "Content-Disposition": f'attachment; filename="feed_powerbi_ces_{start_dt}_{today}.xlsx"'
         },
+    )
+
+
+MONTHS_PT = [
+    "",
+    "Jan",
+    "Fev",
+    "Mar",
+    "Abr",
+    "Mai",
+    "Jun",
+    "Jul",
+    "Ago",
+    "Set",
+    "Out",
+    "Nov",
+    "Dez",
+]
+MONTHS_FULL_PT = [
+    "",
+    "Janeiro",
+    "Fevereiro",
+    "Março",
+    "Abril",
+    "Maio",
+    "Junho",
+    "Julho",
+    "Agosto",
+    "Setembro",
+    "Outubro",
+    "Novembro",
+    "Dezembro",
+]
+WEEKDAYS_PT = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+
+
+def _resolve_period_bounds(granularity: str, ref: date) -> tuple[date, date, str]:
+    if granularity == "daily":
+        return ref, ref, f"Dia {ref.strftime('%d/%m/%Y')}"
+    if granularity == "weekly":
+        monday = ref - timedelta(days=ref.weekday())
+        saturday = monday + timedelta(days=5)
+        return (
+            monday,
+            saturday,
+            f"Semana {monday.strftime('%d/%m')} a {saturday.strftime('%d/%m/%Y')}",
+        )
+    if granularity == "monthly":
+        first_day = ref.replace(day=1)
+        last_num = calendar.monthrange(ref.year, ref.month)[1]
+        last_day = ref.replace(day=last_num)
+        return first_day, last_day, f"{MONTHS_FULL_PT[ref.month]} de {ref.year}"
+    if granularity == "annual":
+        return date(ref.year, 1, 1), date(ref.year, 12, 31), f"Ano Letivo {ref.year}"
+    raise ValueError("Granularidade inválida.")
+
+
+@router.get("/analytics/period", response_model=PeriodAnalyticsResponse)
+async def get_period_analytics(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+    granularity: str = Query(default="weekly", pattern="^(daily|weekly|monthly|annual)$"),
+    reference_date: date | None = Query(default=None),
+    grade_class: str | None = Query(default=None),
+) -> PeriodAnalyticsResponse:
+    """
+    Consolida métricas, série gráfica, ranking por turma e destaques operacionais
+    para os recortes Diário, Semanal, Mensal e Anual.
+    """
+    settings = get_settings()
+    ref_dt = reference_date or compute_school_date(datetime.now(UTC))
+    start_dt, end_dt, period_label = _resolve_period_bounds(granularity, ref_dt)
+
+    st_stmt = select(Student).where(Student.is_active.is_(True))
+    if grade_class and grade_class.strip():
+        st_stmt = st_stmt.where(Student.grade_class == grade_class.strip())
+    active_students = list((await db.execute(st_stmt)).scalars().all())
+    total_active = len(active_students)
+    active_ids = {s.id for s in active_students}
+
+    ev_stmt = (
+        select(AccessEvent)
+        .options(selectinload(AccessEvent.student), selectinload(AccessEvent.device))
+        .where(
+            AccessEvent.school_date >= start_dt,
+            AccessEvent.school_date <= end_dt,
+        )
+        .order_by(AccessEvent.occurred_at.asc(), AccessEvent.id.asc())
+    )
+    if grade_class and grade_class.strip():
+        ev_stmt = ev_stmt.join(Student, AccessEvent.student_id == Student.id).where(
+            Student.grade_class == grade_class.strip()
+        )
+    period_events = list((await db.execute(ev_stmt)).scalars().all())
+
+    total_entries = 0
+    total_exits = 0
+    total_manual_forgot = 0
+    total_blocked_early = 0
+    total_offline = 0
+
+    # Presenças por dia: date -> set(student_id)
+    present_by_date: dict[date, set[int]] = defaultdict(set)
+    # Presenças por (turma, dia) e esquecimentos por turma / aluno
+    class_student_days: dict[str, set[tuple[date, int]]] = defaultdict(set)
+    class_forgot_counts: dict[str, int] = defaultdict(int)
+    student_days_map: dict[int, set[date]] = defaultdict(set)
+    student_forgot_map: dict[int, int] = defaultdict(int)
+    observations: list[OperationalObservationItem] = []
+
+    # Auxiliares para a série gráfica conforme a granularidade
+    hourly_e: dict[int, int] = defaultdict(int)
+    hourly_x: dict[int, int] = defaultdict(int)
+    hourly_u: dict[int, set[int]] = defaultdict(set)
+
+    daily_e: dict[date, int] = defaultdict(int)
+    daily_x: dict[date, int] = defaultdict(int)
+
+    monthly_e: dict[int, int] = defaultdict(int)
+    monthly_x: dict[int, int] = defaultdict(int)
+    monthly_days_active: dict[int, set[date]] = defaultdict(set)
+    monthly_att_pairs: dict[int, set[tuple[date, int]]] = defaultdict(set)
+
+    for ev in period_events:
+        occ_utc = ev.occurred_at if ev.occurred_at.tzinfo else ev.occurred_at.replace(tzinfo=UTC)
+        occ_loc = occ_utc.astimezone(settings.school_tz)
+        s_dt = ev.school_date
+        cls_name = ev.student.grade_class if ev.student else None
+
+        if ev.is_offline_sync:
+            total_offline += 1
+        if ev.is_manual_entry and not ev.is_ignored:
+            total_manual_forgot += 1
+            if cls_name:
+                class_forgot_counts[cls_name] += 1
+            if ev.student_id:
+                student_forgot_map[ev.student_id] += 1
+
+        if ev.event_type == AccessEventType.ENTRY:
+            total_entries += 1
+            hourly_e[occ_loc.hour] += 1
+            daily_e[s_dt] += 1
+            monthly_e[s_dt.month] += 1
+            if ev.student_id and ev.student_id in active_ids:
+                present_by_date[s_dt].add(ev.student_id)
+                student_days_map[ev.student_id].add(s_dt)
+                hourly_u[occ_loc.hour].add(ev.student_id)
+                monthly_days_active[s_dt.month].add(s_dt)
+                monthly_att_pairs[s_dt.month].add((s_dt, ev.student_id))
+                if cls_name:
+                    class_student_days[cls_name].add((s_dt, ev.student_id))
+        elif ev.event_type == AccessEventType.EXIT:
+            total_exits += 1
+            hourly_x[occ_loc.hour] += 1
+            daily_x[s_dt] += 1
+            monthly_x[s_dt.month] += 1
+            if ev.student_id and ev.student_id in active_ids:
+                present_by_date[s_dt].add(ev.student_id)
+                student_days_map[ev.student_id].add(s_dt)
+                monthly_days_active[s_dt.month].add(s_dt)
+                monthly_att_pairs[s_dt.month].add((s_dt, ev.student_id))
+                if cls_name:
+                    class_student_days[cls_name].add((s_dt, ev.student_id))
+        elif ev.event_type == AccessEventType.BLOCKED_EARLY_EXIT:
+            total_blocked_early += 1
+
+        if ev.observation and not ev.is_ignored:
+            st_lbl = ev.student.full_name if ev.student else ev.card_uid
+            observations.append(
+                OperationalObservationItem(
+                    severity="info",
+                    category="Sem Cartão" if ev.is_manual_entry else "Observação",
+                    title=f"{st_lbl} ({s_dt.strftime('%d/%m')})",
+                    detail=ev.observation,
+                    occurred_at=occ_utc,
+                )
+            )
+
+    active_school_dates = sorted(d for d, st_set in present_by_date.items() if len(st_set) > 0)
+    school_days_count = len(active_school_dates)
+
+    if school_days_count > 0 and total_active > 0:
+        daily_rates = [
+            (len(present_by_date[d]) / total_active) * 100.0 for d in active_school_dates
+        ]
+        avg_attendance_rate = round(sum(daily_rates) / len(daily_rates), 1)
+    else:
+        avg_attendance_rate = 0.0
+
+    # Construir série temporal para o gráfico principal
+    series: list[PeriodSeriesPoint] = []
+    if granularity == "daily":
+        min_h = min([6, *hourly_e.keys(), *hourly_x.keys()])
+        max_h = max([18, *hourly_e.keys(), *hourly_x.keys()])
+        for h in range(min_h, max_h + 1):
+            u_cnt = len(hourly_u.get(h, set()))
+            rate = round((u_cnt / total_active) * 100.0, 1) if total_active else 0.0
+            series.append(
+                PeriodSeriesPoint(
+                    label=f"{h:02d}h",
+                    entries=hourly_e.get(h, 0),
+                    exits=hourly_x.get(h, 0),
+                    unique_students=u_cnt,
+                    attendance_rate=rate,
+                )
+            )
+    elif granularity == "weekly":
+        for i in range(6):
+            d = start_dt + timedelta(days=i)
+            u_cnt = len(present_by_date.get(d, set()))
+            rate = round((u_cnt / total_active) * 100.0, 1) if total_active else 0.0
+            series.append(
+                PeriodSeriesPoint(
+                    label=f"{WEEKDAYS_PT[d.weekday()]} {d.strftime('%d/%m')}",
+                    entries=daily_e.get(d, 0),
+                    exits=daily_x.get(d, 0),
+                    unique_students=u_cnt,
+                    attendance_rate=rate,
+                )
+            )
+    elif granularity == "monthly":
+        total_days_month = (end_dt - start_dt).days + 1
+        for offset in range(total_days_month):
+            d = start_dt + timedelta(days=offset)
+            # Pula domingos sem movimento para manter o gráfico mensal limpo
+            if d.weekday() == 6 and daily_e.get(d, 0) == 0 and daily_x.get(d, 0) == 0:
+                continue
+            u_cnt = len(present_by_date.get(d, set()))
+            rate = round((u_cnt / total_active) * 100.0, 1) if total_active else 0.0
+            series.append(
+                PeriodSeriesPoint(
+                    label=d.strftime("%d"),
+                    entries=daily_e.get(d, 0),
+                    exits=daily_x.get(d, 0),
+                    unique_students=u_cnt,
+                    attendance_rate=rate,
+                )
+            )
+    else:  # annual
+        for m in range(1, 13):
+            m_days = len(monthly_days_active.get(m, set()))
+            att_pairs = len(monthly_att_pairs.get(m, set()))
+            m_rate = (
+                round((att_pairs / (m_days * total_active)) * 100.0, 1)
+                if m_days > 0 and total_active > 0
+                else 0.0
+            )
+            series.append(
+                PeriodSeriesPoint(
+                    label=MONTHS_PT[m],
+                    entries=monthly_e.get(m, 0),
+                    exits=monthly_x.get(m, 0),
+                    unique_students=att_pairs,
+                    attendance_rate=m_rate,
+                )
+            )
+
+    # Consolidado por Turma (Ed. Infantil -> 3º EM)
+    students_by_cls: dict[str, list[Student]] = defaultdict(list)
+    for s in active_students:
+        students_by_cls[s.grade_class].append(s)
+
+    class_breakdown: list[PeriodClassSummaryItem] = []
+    eff_days = max(1, school_days_count)
+    for cls_name in sorted(students_by_cls.keys(), key=pedagogical_sort_key):
+        cls_list = students_by_cls[cls_name]
+        c_total = len(cls_list)
+        c_att = len(class_student_days.get(cls_name, set()))
+        c_rate = (
+            round((c_att / (c_total * eff_days)) * 100.0, 1)
+            if school_days_count > 0 and c_total > 0
+            else 0.0
+        )
+        class_breakdown.append(
+            PeriodClassSummaryItem(
+                grade_class=cls_name,
+                total_students=c_total,
+                school_days_count=school_days_count,
+                total_attendances=c_att,
+                avg_attendance_rate=min(100.0, c_rate),
+                manual_forgot_card_count=class_forgot_counts.get(cls_name, 0),
+            )
+        )
+
+    # Top alunos que mais precisaram de registro sem cartão no período
+    st_by_id = {s.id: s for s in active_students}
+    top_forgot: list[PeriodStudentHighlightItem] = []
+    for st_id, f_cnt in sorted(student_forgot_map.items(), key=lambda x: x[1], reverse=True)[:8]:
+        st_obj = st_by_id.get(st_id)
+        if not st_obj or f_cnt <= 0:
+            continue
+        d_pres = len(student_days_map.get(st_id, set()))
+        s_rate = round((d_pres / eff_days) * 100.0, 1) if school_days_count > 0 else 0.0
+        top_forgot.append(
+            PeriodStudentHighlightItem(
+                student_id=st_id,
+                full_name=st_obj.full_name,
+                grade_class=st_obj.grade_class,
+                days_present=d_pres,
+                attendance_rate=min(100.0, s_rate),
+                forgot_card_count=f_cnt,
+            )
+        )
+
+    observations.sort(
+        key=lambda o: o.occurred_at or datetime.min.replace(tzinfo=UTC),
+        reverse=True,
+    )
+
+    return PeriodAnalyticsResponse(
+        granularity=granularity,
+        period_label=period_label,
+        start_date=start_dt,
+        end_date=end_dt,
+        school_days_in_period=school_days_count,
+        total_active_students=total_active,
+        avg_attendance_rate=avg_attendance_rate,
+        total_entries=total_entries,
+        total_exits=total_exits,
+        total_manual_forgot_card=total_manual_forgot,
+        total_blocked_early_exits=total_blocked_early,
+        total_offline_synced=total_offline,
+        series=series,
+        class_breakdown=class_breakdown,
+        top_forgot_card_students=top_forgot,
+        observations=observations[:20],
+    )
+
+
+@router.get("/reports/period-dashboard")
+async def download_period_executive_dashboard(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    granularity: str = Query(default="weekly", pattern="^(daily|weekly|monthly|annual)$"),
+    format: str = Query(default="pdf", pattern="^(pdf|xlsx)$"),
+    reference_date: date | None = Query(default=None),
+    grade_class: str | None = Query(default=None),
+) -> StreamingResponse:
+    """
+    Baixa o Dashboard Executivo (PDF Vetorial A4 ou Excel com Gráficos + Power BI)
+    para qualquer período: Diário, Semanal, Mensal ou Anual!
+    """
+    analytics = await get_period_analytics(
+        db=db,
+        _=current_user,
+        granularity=granularity,
+        reference_date=reference_date,
+        grade_class=grade_class,
+    )
+
+    if format == "pdf":
+        pdf_bytes = generate_period_executive_pdf(analytics)
+        fname = f"dashboard_{granularity}_ces_{analytics.start_date}_{analytics.end_date}.pdf"
+        return StreamingResponse(
+            iter([pdf_bytes]),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+
+    ev_stmt = (
+        select(AccessEvent)
+        .options(selectinload(AccessEvent.student), selectinload(AccessEvent.device))
+        .where(
+            AccessEvent.school_date >= analytics.start_date,
+            AccessEvent.school_date <= analytics.end_date,
+        )
+        .order_by(AccessEvent.occurred_at.asc(), AccessEvent.id.asc())
+    )
+    if grade_class and grade_class.strip():
+        ev_stmt = ev_stmt.join(Student, AccessEvent.student_id == Student.id).where(
+            Student.grade_class == grade_class.strip()
+        )
+    events = list((await db.execute(ev_stmt)).scalars().all())
+    students = list((await db.execute(select(Student))).scalars().all())
+
+    xlsx_bytes = generate_period_executive_xlsx(
+        analytics=analytics,
+        events=events,
+        students=students,
+    )
+    fname = f"dashboard_{granularity}_bi_ces_{analytics.start_date}_{analytics.end_date}.xlsx"
+    return StreamingResponse(
+        iter([xlsx_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
 
 

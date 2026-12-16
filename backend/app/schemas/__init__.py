@@ -326,6 +326,51 @@ class PaginatedEventsResponse(BaseModel):
     items: list[AccessEventRead]
 
 
+class PeriodSeriesPoint(BaseModel):
+    label: str
+    entries: int
+    exits: int
+    unique_students: int
+    attendance_rate: float
+
+
+class PeriodClassSummaryItem(BaseModel):
+    grade_class: str
+    total_students: int
+    school_days_count: int
+    total_attendances: int
+    avg_attendance_rate: float
+    manual_forgot_card_count: int
+
+
+class PeriodStudentHighlightItem(BaseModel):
+    student_id: int
+    full_name: str
+    grade_class: str
+    days_present: int
+    attendance_rate: float
+    forgot_card_count: int
+
+
+class PeriodAnalyticsResponse(BaseModel):
+    granularity: str  # "daily" | "weekly" | "monthly" | "annual"
+    period_label: str
+    start_date: date
+    end_date: date
+    school_days_in_period: int
+    total_active_students: int
+    avg_attendance_rate: float
+    total_entries: int
+    total_exits: int
+    total_manual_forgot_card: int
+    total_blocked_early_exits: int
+    total_offline_synced: int
+    series: list[PeriodSeriesPoint]
+    class_breakdown: list[PeriodClassSummaryItem]
+    top_forgot_card_students: list[PeriodStudentHighlightItem]
+    observations: list[OperationalObservationItem]
+
+
 class ManualAccessRecordRequest(BaseModel):
     student_id: int
     occurred_at: datetime | None = None

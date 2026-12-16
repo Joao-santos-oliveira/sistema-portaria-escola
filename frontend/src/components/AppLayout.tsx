@@ -6,9 +6,9 @@ import { User } from '../types';
 
 const navItems = [
   { to: '/', label: 'Portaria' },
-  { to: '/analytics', label: 'Painel & Power BI' },
+  { to: '/analytics', label: 'Dashboards & BI' },
   { to: '/alunos', label: 'Alunos & Cartões' },
-  { to: '/relatorios', label: 'Histórico' },
+  { to: '/relatorios', label: 'Auditoria' },
   { to: '/configuracoes', label: 'Ajustes' },
 ];
 

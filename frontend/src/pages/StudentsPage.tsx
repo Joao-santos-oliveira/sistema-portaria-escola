@@ -4,11 +4,13 @@ import {
   Search,
   Upload,
   CreditCard,
-  ChevronDown,
-  ChevronRight,
+  Folder,
+  FolderOpen,
+  ArrowLeft,
   Radio,
   Trash2,
   X,
+  Users,
 } from 'lucide-react';
 import { apiRequest, formatTimeBR } from '../lib/api';
 import {
@@ -20,13 +22,47 @@ import {
 } from '../lib/schoolClasses';
 import { Student, UnknownCardRead } from '../types';
 
+const STAGE_FOLDER_THEME: Record<
+  Exclude<StageId, 'ALL'>,
+  {
+    iconBg: string;
+    iconColor: string;
+    tabAccent: string;
+    badgeBg: string;
+  }
+> = {
+  INFANTIL: {
+    iconBg: 'bg-amber-50',
+    iconColor: 'text-amber-500',
+    tabAccent: 'bg-amber-400/70',
+    badgeBg: 'bg-amber-50 text-amber-800',
+  },
+  FUND_I: {
+    iconBg: 'bg-emerald-50',
+    iconColor: 'text-ces-green',
+    tabAccent: 'bg-ces-green/75',
+    badgeBg: 'bg-emerald-50 text-emerald-800',
+  },
+  FUND_II: {
+    iconBg: 'bg-sky-50',
+    iconColor: 'text-sky-600',
+    tabAccent: 'bg-sky-500/75',
+    badgeBg: 'bg-sky-50 text-sky-800',
+  },
+  MEDIO: {
+    iconBg: 'bg-indigo-50',
+    iconColor: 'text-indigo-600',
+    tabAccent: 'bg-indigo-500/75',
+    badgeBg: 'bg-indigo-50 text-indigo-800',
+  },
+};
+
 export function StudentsPage() {
   const [students, setStudents] = useState<Student[]>([]);
   const [unknownCards, setUnknownCards] = useState<UnknownCardRead[]>([]);
   const [selectedStage, setSelectedStage] = useState<StageId>('ALL');
+  const [openedFolderClass, setOpenedFolderClass] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [hideEmptyClasses, setHideEmptyClasses] = useState(false);
-  const [collapsedClasses, setCollapsedClasses] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -41,7 +77,7 @@ export function StudentsPage() {
   const [isActive, setIsActive] = useState(true);
   const [notifyGuardians, setNotifyGuardians] = useState(false);
 
-  // Campos de responsável
+  // Responsável
   const [gName, setGName] = useState('');
   const [gRel, setGRel] = useState('Responsável');
   const [gPhone, setGPhone] = useState('');
@@ -73,25 +109,13 @@ export function StudentsPage() {
     loadData();
   }, [loadData]);
 
-  // Agrupar todas as turmas (padrão Ed. Infantil -> 3º EM + quaisquer subturmas existentes no banco)
-  const groupedStages = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const filteredStudents = students.filter((st) => {
-      if (!q) return true;
-      return (
-        st.full_name.toLowerCase().includes(q) ||
-        st.enrollment_code.toLowerCase().includes(q) ||
-        (st.card_uid || '').toLowerCase().includes(q) ||
-        st.grade_class.toLowerCase().includes(q)
-      );
-    });
-
-    // Mapear alunos por nome exato de turma
+  // Construir mapa de todas as pastas de turmas (Ed. Infantil -> 3º EM + subturmas existentes)
+  const { stagesWithFolders, allStudentsByClass } = useMemo(() => {
     const byClass = new Map<string, Student[]>();
     for (const cls of ALL_STANDARD_CLASSES) {
       byClass.set(cls, []);
     }
-    for (const st of filteredStudents) {
+    for (const st of students) {
       const key = st.grade_class.trim();
       if (!byClass.has(key)) {
         byClass.set(key, []);
@@ -99,56 +123,75 @@ export function StudentsPage() {
       byClass.get(key)!.push(st);
     }
 
-    return SCHOOL_STAGES.filter(
-      (stage) => selectedStage === 'ALL' || stage.id === selectedStage
+    const stages = SCHOOL_STAGES.filter(
+      (st) => selectedStage === 'ALL' || st.id === selectedStage
     ).map((stage) => {
-      const stageClassNames = Array.from(byClass.keys())
+      const classNames = Array.from(byClass.keys())
         .filter((clsName) => inferStageForClass(clsName) === stage.id)
         .sort((a, b) => {
           const diff = getPedagogicalOrder(a) - getPedagogicalOrder(b);
           return diff !== 0 ? diff : a.localeCompare(b);
         });
 
-      const classBlocks = stageClassNames
-        .map((clsName) => ({
+      const folders = classNames.map((clsName) => {
+        const list = byClass.get(clsName) || [];
+        const cardsLinked = list.filter((s) => Boolean(s.card_uid)).length;
+        return {
           className: clsName,
-          students: byClass.get(clsName) || [],
-        }))
-        .filter((blk) => {
-          if (q) return blk.students.length > 0;
-          if (hideEmptyClasses) return blk.students.length > 0;
-          return true;
-        });
+          students: list,
+          totalCount: list.length,
+          cardsLinked,
+        };
+      });
 
-      const totalStudentsInStage = classBlocks.reduce(
-        (acc, b) => acc + b.students.length,
-        0
-      );
+      const stageTotalStudents = folders.reduce((acc, f) => acc + f.totalCount, 0);
 
       return {
         ...stage,
-        classBlocks,
-        totalStudentsInStage,
+        folders,
+        stageTotalStudents,
       };
     });
-  }, [students, search, selectedStage, hideEmptyClasses]);
 
-  const toggleClassCollapse = (clsName: string) => {
-    setCollapsedClasses((prev) => ({
-      ...prev,
-      [clsName]: !prev[clsName],
-    }));
-  };
+    return { stagesWithFolders: stages, allStudentsByClass: byClass };
+  }, [students, selectedStage]);
 
-  const openCreateModal = (prefillClass = '1º Ano EF', prefillUid = '') => {
+  // Resultados de busca global quando o usuário pesquisa fora de uma pasta específica
+  const globalSearchMatches = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return [];
+    return students.filter(
+      (st) =>
+        st.full_name.toLowerCase().includes(q) ||
+        st.enrollment_code.toLowerCase().includes(q) ||
+        (st.card_uid || '').toLowerCase().includes(q) ||
+        st.grade_class.toLowerCase().includes(q)
+    );
+  }, [students, search]);
+
+  const openedFolderStudents = useMemo(() => {
+    if (!openedFolderClass) return [];
+    const list = allStudentsByClass.get(openedFolderClass) || [];
+    const q = search.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (st) =>
+        st.full_name.toLowerCase().includes(q) ||
+        st.enrollment_code.toLowerCase().includes(q) ||
+        (st.card_uid || '').toLowerCase().includes(q)
+    );
+  }, [openedFolderClass, allStudentsByClass, search]);
+
+  const openCreateModal = (prefillClass?: string, prefillUid = '') => {
+    const targetCls = prefillClass || openedFolderClass || '1º Ano EF';
     setEditingStudent(null);
     setFullName('');
     setEnrollmentCode(
       `CES-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`
     );
-    const isStd = ALL_STANDARD_CLASSES.includes(prefillClass);
+    const isStd = ALL_STANDARD_CLASSES.includes(targetCls);
     setCustomClassMode(!isStd);
-    setGradeClass(prefillClass);
+    setGradeClass(targetCls);
     setCardUid(prefillUid);
     setIsActive(true);
     setNotifyGuardians(false);
@@ -226,7 +269,7 @@ export function StudentsPage() {
             }),
           });
         }
-        showMessage(`${created.full_name} cadastrado(a) em ${created.grade_class}.`);
+        showMessage(`${created.full_name} salvo na pasta ${created.grade_class}.`);
       }
       setShowModal(false);
       await loadData();
@@ -309,14 +352,14 @@ export function StudentsPage() {
         </div>
       )}
 
-      {/* Cabeçalho Minimalista */}
+      {/* Cabeçalho */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500">
             {students.length} matriculados • {totalWithCard} com cartão RFID vinculado
           </p>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
-            Alunos & Cartões por Turma
+            Pastas de Turmas & Cartões
           </h1>
         </div>
 
@@ -336,7 +379,7 @@ export function StudentsPage() {
             Importar CSV
           </button>
           <button
-            onClick={() => openCreateModal('1º Ano EF')}
+            onClick={() => openCreateModal()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-ces-green px-4 py-2.5 text-xs font-semibold text-white hover:bg-ces-greenDark transition-colors"
           >
             <Plus className="h-4 w-4" />
@@ -345,17 +388,17 @@ export function StudentsPage() {
         </div>
       </div>
 
-      {/* Aviso sutil de cartões recém-lidos aguardando associação */}
+      {/* Aviso sutil de cartões recém-lidos aguardando vínculo */}
       {unknownCards.length > 0 && (
         <div className="rounded-2xl bg-amber-50/70 border border-amber-200/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2 text-amber-900">
             <Radio className="h-3.5 w-3.5 text-amber-600" />
-            <span>Cartões recém-lidos sem aluno:</span>
+            <span>Cartões recém-lidos na portaria sem aluno:</span>
             <div className="flex flex-wrap gap-1.5">
               {unknownCards.slice(0, 5).map((u) => (
                 <button
                   key={u.id}
-                  onClick={() => openCreateModal('1º Ano EF', u.card_uid)}
+                  onClick={() => openCreateModal(undefined, u.card_uid)}
                   className="rounded-lg bg-white border border-amber-200 px-2.5 py-1 font-mono font-semibold text-slate-800 hover:border-slate-400 transition-colors"
                 >
                   {u.card_uid}{' '}
@@ -367,218 +410,357 @@ export function StudentsPage() {
             </div>
           </div>
           <span className="text-[11px] text-amber-800">
-            Clique em um código para cadastrar
+            Clique no código para cadastrar
           </span>
         </div>
       )}
 
-      {/* Navegação por Segmentos (Ed. Infantil -> 3º EM) + Busca */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap rounded-xl bg-slate-100/90 p-1 gap-0.5 self-start">
-          {(
-            [
-              { id: 'ALL', label: 'Todas as Turmas' },
-              { id: 'INFANTIL', label: 'Ed. Infantil' },
-              { id: 'FUND_I', label: 'Fundamental I' },
-              { id: 'FUND_II', label: 'Fundamental II' },
-              { id: 'MEDIO', label: 'Ensino Médio' },
-            ] as { id: StageId; label: string }[]
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setSelectedStage(tab.id)}
-              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
-                selectedStage === tab.id
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-3">
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={hideEmptyClasses}
-              onChange={(e) => setHideEmptyClasses(e.target.checked)}
-              className="rounded border-slate-300 text-ces-green focus:ring-ces-green"
-            />
-            Ocultar turmas vazias
-          </label>
-
-          <div className="relative flex-1 sm:w-64">
-            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar nome, matrícula ou UID..."
-              className="w-full rounded-xl bg-white border border-slate-200 pl-9 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Lista Separada por Segmento e por Turma (Ed. Infantil até 3º EM) */}
-      {loading ? (
-        <p className="py-16 text-center text-sm text-slate-400">
-          Carregando turmas e alunos...
-        </p>
-      ) : (
-        <div className="space-y-8">
-          {groupedStages.map((stage) => (
-            <section key={stage.id} className="space-y-3">
-              {/* Cabeçalho do Segmento */}
-              <div className="flex items-center justify-between px-1">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  {stage.label}
-                </h2>
-                <span className="text-xs text-slate-400">
-                  {stage.totalStudentsInStage} aluno
-                  {stage.totalStudentsInStage === 1 ? '' : 's'}
-                </span>
-              </div>
-
-              {stage.classBlocks.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-slate-200 px-5 py-4 text-xs text-slate-400">
-                  Nenhum aluno encontrado neste segmento.
+      {/* =================================================================== */}
+      {/* MODO 1: DENTRO DE UMA PASTA DE TURMA ABERTA                         */}
+      {/* =================================================================== */}
+      {openedFolderClass ? (
+        <div className="space-y-5">
+          {/* Breadcrumb + Busca dentro da pasta */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200/80 p-4">
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => {
+                  setOpenedFolderClass(null);
+                  setSearch('');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Pastas
+              </button>
+              <div className="flex items-center gap-2">
+                <FolderOpen className="h-5 w-5 text-ces-green" />
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 leading-none">
+                    {openedFolderClass}
+                  </h2>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {
+                      SCHOOL_STAGES.find(
+                        (s) => s.id === inferStageForClass(openedFolderClass)
+                      )?.label
+                    }
+                  </p>
                 </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {stage.classBlocks.map(({ className, students: clsStudents }) => {
-                    const hasStudents = clsStudents.length > 0;
-                    // Turmas vazias ficam recolhidas por padrão; turmas com alunos ficam abertas
-                    const isCollapsed =
-                      collapsedClasses[className] !== undefined
-                        ? collapsedClasses[className]
-                        : !hasStudents;
-                    const cardsCount = clsStudents.filter((s) =>
-                      Boolean(s.card_uid)
-                    ).length;
+              </div>
+            </div>
 
-                    return (
-                      <div
-                        key={className}
-                        className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden"
-                      >
-                        {/* Barra da Turma */}
-                        <div className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50/60 transition-colors">
-                          <button
-                            type="button"
-                            onClick={() => toggleClassCollapse(className)}
-                            className="flex items-center gap-3 text-left flex-1 min-w-0"
-                          >
-                            {isCollapsed ? (
-                              <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
-                            ) : (
-                              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
-                            )}
-                            <span className="text-sm font-semibold text-slate-900">
-                              {className}
-                            </span>
-                            <span className="text-xs text-slate-400">
-                              {hasStudents
-                                ? `${clsStudents.length} aluno${
-                                    clsStudents.length === 1 ? '' : 's'
-                                  } • ${cardsCount} cartão${
-                                    cardsCount === 1 ? '' : 'ões'
-                                  }`
-                                : 'Sem alunos cadastrados'}
-                            </span>
-                          </button>
+            <div className="flex items-center gap-2.5">
+              <div className="relative flex-1 sm:w-56">
+                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={`Buscar em ${openedFolderClass}...`}
+                  className="w-full rounded-xl bg-slate-50 border border-slate-200 pl-9 pr-3 py-1.5 text-xs focus:bg-white focus:border-slate-400 focus:outline-none"
+                />
+              </div>
+              <button
+                onClick={() => openCreateModal(openedFolderClass)}
+                className="inline-flex items-center gap-1 rounded-xl bg-ces-green px-3.5 py-2 text-xs font-semibold text-white hover:bg-ces-greenDark shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Adicionar à turma
+              </button>
+            </div>
+          </div>
 
-                          <button
-                            type="button"
-                            onClick={() => openCreateModal(className)}
-                            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 hover:text-ces-green hover:bg-ces-greenLight/60 transition-colors shrink-0"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            Adicionar
-                          </button>
-                        </div>
-
-                        {/* Alunos da Turma */}
-                        {!isCollapsed && (
-                          <div className="border-t border-slate-100">
-                            {clsStudents.length === 0 ? (
-                              <div className="px-5 py-5 flex items-center justify-between text-xs text-slate-400">
-                                <span>
-                                  Nenhum aluno matriculado em {className} ainda.
-                                </span>
-                                <button
-                                  onClick={() => openCreateModal(className)}
-                                  className="font-semibold text-ces-green hover:underline"
-                                >
-                                  + Cadastrar primeiro aluno em {className}
-                                </button>
-                              </div>
-                            ) : (
-                              <div className="divide-y divide-slate-100">
-                                {clsStudents.map((st) => (
-                                  <div
-                                    key={st.id}
-                                    className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/50"
-                                  >
-                                    <div className="min-w-0">
-                                      <div className="flex items-center gap-2">
-                                        <span
-                                          className={`text-sm font-medium ${
-                                            st.is_active
-                                              ? 'text-slate-900'
-                                              : 'text-slate-400 line-through'
-                                          }`}
-                                        >
-                                          {st.full_name}
-                                        </span>
-                                        {!st.is_active && (
-                                          <span className="text-[11px] text-slate-400">
-                                            (inativo)
-                                          </span>
-                                        )}
-                                      </div>
-                                      <p className="text-xs text-slate-400">
-                                        Matrícula {st.enrollment_code}
-                                        {st.guardians.length > 0 &&
-                                          ` • ${st.guardians[0].full_name} (${st.guardians[0].phone})`}
-                                      </p>
-                                    </div>
-
-                                    <div className="flex items-center gap-3 shrink-0">
-                                      {st.card_uid ? (
-                                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-xs font-medium text-slate-700">
-                                          <CreditCard className="h-3 w-3 text-ces-green" />
-                                          {st.card_uid}
-                                        </span>
-                                      ) : (
-                                        <span className="text-xs text-amber-600 font-medium">
-                                          Sem cartão
-                                        </span>
-                                      )}
-
-                                      <button
-                                        onClick={() => openEditModal(st)}
-                                        className="rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-600 hover:border-slate-300 hover:text-slate-900 transition-colors"
-                                      >
-                                        Editar
-                                      </button>
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
+          {/* Lista de Alunos da Pasta */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
+            {openedFolderStudents.length === 0 ? (
+              <div className="py-16 px-4 text-center">
+                <FolderOpen className="h-9 w-9 text-slate-300 mx-auto mb-2" />
+                <p className="text-sm font-medium text-slate-600">
+                  Esta pasta ainda não possui alunos cadastrados.
+                </p>
+                <button
+                  onClick={() => openCreateModal(openedFolderClass)}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-ces-green px-4 py-2 text-xs font-semibold text-white hover:bg-ces-greenDark"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Cadastrar primeiro aluno em {openedFolderClass}
+                </button>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {openedFolderStudents.map((st) => (
+                  <div
+                    key={st.id}
+                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/60 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-sm font-semibold ${
+                            st.is_active
+                              ? 'text-slate-900'
+                              : 'text-slate-400 line-through'
+                          }`}
+                        >
+                          {st.full_name}
+                        </span>
+                        {!st.is_active && (
+                          <span className="text-[11px] text-slate-400">
+                            (inativo)
+                          </span>
                         )}
                       </div>
-                    );
-                  })}
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Matrícula <span className="font-mono">{st.enrollment_code}</span>
+                        {st.guardians.length > 0 &&
+                          ` • Resp.: ${st.guardians[0].full_name} (${st.guardians[0].phone})`}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      {st.card_uid ? (
+                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-xs font-medium text-slate-700">
+                          <CreditCard className="h-3.5 w-3.5 text-ces-green" />
+                          {st.card_uid}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-amber-600 font-medium">
+                          Sem cartão
+                        </span>
+                      )}
+
+                      <button
+                        onClick={() => openEditModal(st)}
+                        className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-slate-300 hover:bg-slate-50 transition-colors"
+                      >
+                        Editar / Cartão
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* ================================================================= */
+        /* MODO 2: VISÃO DE BLOCOS / PASTAS POR SEGMENTO (ED. INFANTIL–3º EM)*/
+        /* ================================================================= */
+        <>
+          {/* Filtro por Segmento + Busca Global */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="inline-flex flex-wrap rounded-xl bg-slate-100/90 p-1 gap-0.5 self-start">
+              {(
+                [
+                  { id: 'ALL', label: 'Todos os Segmentos' },
+                  { id: 'INFANTIL', label: 'Ed. Infantil' },
+                  { id: 'FUND_I', label: 'Fundamental I' },
+                  { id: 'FUND_II', label: 'Fundamental II' },
+                  { id: 'MEDIO', label: 'Ensino Médio' },
+                ] as { id: StageId; label: string }[]
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setSelectedStage(tab.id)}
+                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                    selectedStage === tab.id
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative sm:w-72">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Pesquisar aluno em todas as pastas..."
+                className="w-full rounded-xl bg-white border border-slate-200 pl-9 pr-8 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+              />
+              {search && (
+                <button
+                  onClick={() => setSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Se houver pesquisa global digitada, mostra resultados diretos */}
+          {search.trim() !== '' ? (
+            <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-100 text-xs text-slate-500">
+                {globalSearchMatches.length} resultado(s) para "{search}"
+              </div>
+              {globalSearchMatches.length === 0 ? (
+                <p className="py-12 text-center text-sm text-slate-400">
+                  Nenhum aluno encontrado.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {globalSearchMatches.map((st) => (
+                    <div
+                      key={st.id}
+                      className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50/60"
+                    >
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900">
+                          {st.full_name}
+                        </p>
+                        <p className="text-xs text-slate-400">
+                          Pasta:{' '}
+                          <button
+                            onClick={() => {
+                              setOpenedFolderClass(st.grade_class);
+                              setSearch('');
+                            }}
+                            className="font-semibold text-ces-green hover:underline"
+                          >
+                            {st.grade_class}
+                          </button>{' '}
+                          • Matrícula {st.enrollment_code}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono text-xs text-slate-500">
+                          {st.card_uid || 'Sem cartão'}
+                        </span>
+                        <button
+                          onClick={() => openEditModal(st)}
+                          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          Editar
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
-            </section>
-          ))}
-        </div>
+            </div>
+          ) : loading ? (
+            <p className="py-16 text-center text-sm text-slate-400">
+              Carregando pastas escolares...
+            </p>
+          ) : (
+            /* GRID DE BLOCOS EM ESTILO DE PASTAS */
+            <div className="space-y-9">
+              {stagesWithFolders.map((stage) => {
+                const theme = STAGE_FOLDER_THEME[stage.id];
+                return (
+                  <section key={stage.id} className="space-y-3.5">
+                    <div className="flex items-center justify-between px-1">
+                      <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                        {stage.label}
+                      </h2>
+                      <span className="text-xs text-slate-400">
+                        {stage.stageTotalStudents} aluno
+                        {stage.stageTotalStudents === 1 ? '' : 's'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                      {stage.folders.map((folder) => {
+                        const cardPct =
+                          folder.totalCount > 0
+                            ? Math.round(
+                                (folder.cardsLinked / folder.totalCount) * 100
+                              )
+                            : 0;
+
+                        return (
+                          <div
+                            key={folder.className}
+                            onClick={() => setOpenedFolderClass(folder.className)}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter')
+                                setOpenedFolderClass(folder.className);
+                            }}
+                            className="group relative bg-white rounded-2xl border border-slate-200/85 p-5 pt-6 hover:border-slate-300 hover:shadow-md hover:-translate-y-0.5 transition-all cursor-pointer flex flex-col justify-between"
+                          >
+                            {/* Aba visual superior estilo Pasta */}
+                            <div
+                              className={`absolute top-0 left-5 h-1.5 w-12 rounded-b-md ${theme.tabAccent}`}
+                            />
+
+                            <div>
+                              <div className="flex items-start justify-between gap-2">
+                                <div
+                                  className={`h-11 w-11 rounded-2xl ${theme.iconBg} ${theme.iconColor} flex items-center justify-center transition-transform group-hover:scale-105`}
+                                >
+                                  <Folder className="h-5 w-5 fill-current/15" />
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openCreateModal(folder.className);
+                                  }}
+                                  title={`Adicionar aluno em ${folder.className}`}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+                                >
+                                  <Plus className="h-4 w-4" />
+                                </button>
+                              </div>
+
+                              <h3 className="mt-4 text-base font-bold text-slate-900 group-hover:text-ces-green transition-colors">
+                                {folder.className}
+                              </h3>
+
+                              <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500">
+                                <Users className="h-3.5 w-3.5 text-slate-400" />
+                                <span>
+                                  {folder.totalCount === 0
+                                    ? 'Pasta vazia'
+                                    : `${folder.totalCount} aluno${
+                                        folder.totalCount === 1 ? '' : 's'
+                                      }`}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Rodapé do Bloco: Status de Cartões RFID */}
+                            <div className="mt-4 pt-3 border-t border-slate-100">
+                              <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1.5">
+                                <span className="inline-flex items-center gap-1">
+                                  <CreditCard className="h-3 w-3" />
+                                  Cartões RFID
+                                </span>
+                                <span className="font-medium text-slate-600">
+                                  {folder.cardsLinked}/{folder.totalCount}
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                                <div
+                                  style={{ width: `${cardPct}%` }}
+                                  className={`h-full rounded-full transition-all ${
+                                    folder.totalCount > 0
+                                      ? 'bg-ces-green'
+                                      : 'bg-transparent'
+                                  }`}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
       {/* Modal Minimalista: Criar / Editar Aluno & Cartão */}
@@ -628,14 +810,14 @@ export function StudentsPage() {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-xs font-medium text-slate-600">
-                      Turma (Ed. Infantil ao 3º EM)
+                      Pasta / Turma
                     </label>
                     <button
                       type="button"
                       onClick={() => setCustomClassMode((v) => !v)}
                       className="text-[11px] text-slate-400 hover:text-slate-700"
                     >
-                      {customClassMode ? 'Usar lista padrão' : 'Subturma (A/B)'}
+                      {customClassMode ? 'Lista padrão' : 'Subturma (A/B)'}
                     </button>
                   </div>
 
@@ -679,7 +861,7 @@ export function StudentsPage() {
                     onClick={refreshLatestCard}
                     className="text-xs font-medium text-ces-green hover:underline"
                   >
-                    Usar último cartão lido na portaria
+                    Capturar último cartão lido
                   </button>
                 </div>
                 <div className="flex gap-2">
@@ -702,7 +884,6 @@ export function StudentsPage() {
                 </div>
               </div>
 
-              {/* Switches simples */}
               <div className="flex flex-wrap items-center gap-6 pt-1">
                 <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                   <input
@@ -725,7 +906,7 @@ export function StudentsPage() {
                 </label>
               </div>
 
-              {/* Responsáveis */}
+              {/* Responsável */}
               <div className="pt-3 border-t border-slate-100 space-y-2.5">
                 <p className="text-xs font-medium text-slate-500">
                   Responsável (opcional)
