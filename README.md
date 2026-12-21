@@ -1,16 +1,18 @@
-# Sistema de Controle de Acesso Escolar em Nuvem — CES (Cooperativa Educacional Sarom)
+# Sistema Escolar de Acesso e Chamada Automatizada — CES (Cooperativa Educacional Sarom)
 
-Sistema completo de controle de portaria escolar utilizando cartões **RFID 125 kHz (EM4100)**, projetado para **200 a 300 alunos**, **100% adequado à LGPD** (sem biometria), **agnóstico de fabricante de leitor** (Adapter Pattern) e **resiliente a quedas de internet** (recálculo cronológico determinístico e idempotente).
+Sistema completo em nuvem de **Controle de Portaria + Chamada Passiva nas 14 Salas de Aula + Sincronização SIGA Activesoft**, utilizando um único cartão **RFID 125 kHz (EM4100 / TK4100)** por aluno, dimensionado para **200 a 300 alunos**, **100% adequado à LGPD** (zero biometria), **agnóstico de hardware** e **resiliente a quedas de internet**.
 
-Documentação detalhada das decisões de engenharia e do algoritmo de inferência de Entrada/Saída sem botão físico: **[ARCHITECTURE.md](./ARCHITECTURE.md)**.
+Documentação detalhada das decisões de engenharia, máquina de estados da portaria, resolução automática de grade horária nas 14 salas, gateway Hikvision e fila SIGA: **[ARCHITECTURE.md](./ARCHITECTURE.md)**.
 
 ---
 
-## 1. Stack Tecnológica
-- **Backend:** Python 3.12, FastAPI, SQLAlchemy 2.0 (async), Alembic, Pydantic v2, HTTPX, OpenPyXL.
-- **Banco & Filas:** PostgreSQL 16, Redis 7, Celery (Worker + Beat).
-- **Frontend:** React 18, TypeScript, Vite, Tailwind CSS, Nginx (proxy reverso integrado), design institucional CES Sarom.
-- **Simulador de Hardware:** CLI em Python (`simulator/rfid_simulator.py`) para leituras ao vivo, buffer offline em memória local e simulação de eventos fora de ordem pós-queda de rede.
+## 1. Stack e Módulos do Monorepo
+- **`backend/`:** Python 3.12, FastAPI, SQLAlchemy 2.0 (async), Alembic (`0001`–`0003`), Pydantic v2, HTTPX, ReportLab (PDF vetorial), OpenPyXL (Excel/BI).
+- **Banco & Filas:** PostgreSQL 16, Redis 7, Celery (Worker + Beat, incluindo worker dedicado `siga_sync.py` com `httpx` e backoff exponencial para o portal **SIGA Activesoft** `vps12.activesoft.com.br/1435`).
+- **`portaria-gateway/`:** Microserviço FastAPI/HTTPX desacoplado para o terminal **Hikvision DS-K1T804BEF** (suporta Push HTTP Listening `multipart/JSON/XML`, frames `ISUP/EHome 5.0` e Pull paginado `ISAPI DigestAuth` para buffer offline de até 100.000 eventos).
+- **`kiosk-sala/`:** Agente resiliente em segundo plano para os **14 leitores USB HID 125 kHz** das salas de aula (`sala-01` a `sala-14`), com fila offline atômica em disco (`.offline_buffer_<sala_id>.json`) e reconexão automática sem exigir login de professor.
+- **`frontend/`:** React 18, TypeScript, Vite, Tailwind CSS, Nginx (proxy reverso unificado para `/api/` e `/hikvision/`), abas de **Portaria**, **14 Salas & SIGA**, **Alunos & Cartões**, **Dashboards & BI**, **Auditoria & Excel** e **Ajustes**.
+- **`simulator/`:** CLI em Python (`simulator/rfid_simulator.py`) para simulação da portaria e recuperação offline fora de ordem.
 
 ---
 
@@ -53,6 +55,10 @@ python3 simulator/rfid_simulator.py flush
 
 # 5. Fluxo contínuo de alunos passando pela portaria
 python3 simulator/rfid_simulator.py stream --count 6 --interval 2
+
+# 6. Simular leituras passivas dos leitores USB 125 kHz nas 14 salas de aula
+python3 kiosk-sala/kiosk_agent.py tap --sala sala-08 --card 0005432101
+python3 kiosk-sala/kiosk_agent.py simulate-14 --count 8
 ```
 
 ---

@@ -29,8 +29,13 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Simulator local buffer
+# Simulator & Edge Agents local buffers
 simulator/.offline_buffer.json
+kiosk-sala/.offline_buffer*.json
+kiosk-sala/.env
+portaria-gateway/.env
+portaria-gateway/*_buffer.json
+portaria-gateway/*_checkpoint.json
 *.sqlite3
 *.db
 

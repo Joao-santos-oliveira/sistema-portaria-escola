@@ -1,10 +1,11 @@
-# Docker Compose de Produção (Hetzner Cloud / VPS Linux)
+# Docker Compose de Produção (Ubuntu 24.04 LTS — Hostinger KVM 2 / Hetzner Cloud)
 # Uso: docker compose -f docker-compose.prod.yml up -d --build
 #
 # Diferenças de segurança em relação ao ambiente local:
 # 1. Lê variáveis reais do arquivo `.env` (com APP_ENV=production e senhas fortes).
-# 2. PostgreSQL, Redis e Backend FastAPI NÃO expõem portas públicas no host (evita bypass de UFW pelo iptables do Docker).
-# 3. Apenas o container `frontend` (Nginx) faz bind local em `127.0.0.1:3000:80` para receber tráfego HTTPS do Caddy.
+# 2. PostgreSQL, Redis, Backend FastAPI e Portaria-Gateway NÃO expõem portas HTTP públicas abertas no host.
+# 3. Apenas o container `frontend` (Nginx) faz bind local em `127.0.0.1:3000:80` para receber tráfego HTTPS do Caddy
+#    (roteando `/`, `/api/*` e `/hikvision/*` internamente).
 
 services:
   postgres:
@@ -111,6 +112,32 @@ services:
       backend:
         condition: service_healthy
 
+  portaria_gateway:
+    build:
+      context: ./portaria-gateway
+      dockerfile: Dockerfile
+    container_name: sarom-portaria-gateway
+    restart: always
+    env_file:
+      - .env
+    environment:
+      BACKEND_API_URL: http://backend:8000
+      PORTARIA_DEVICE_CODE: ${DEFAULT_DEVICE_ID:-portaria-principal-01}
+      PORTARIA_DEVICE_TOKEN: ${DEFAULT_DEVICE_TOKEN}
+      GATEWAY_BUFFER_FILE: /data/portaria_gateway_buffer.json
+      GATEWAY_CHECKPOINT_FILE: /data/portaria_gateway_checkpoint.json
+      TZ: ${SCHOOL_TIMEZONE:-America/Sao_Paulo}
+    volumes:
+      - gateway_data:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
   frontend:
     build:
       context: ./frontend
@@ -124,7 +151,10 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+      portaria_gateway:
+        condition: service_healthy
 
 volumes:
   postgres_data:
   redis_data:
+  gateway_data:

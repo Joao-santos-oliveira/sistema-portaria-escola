@@ -262,3 +262,119 @@ export interface NotificationLogItem {
   sent_at: string | null;
   created_at: string;
 }
+
+export type PresencaAulaStatus =
+  | 'PRESENT'
+  | 'LATE'
+  | 'UNSCHEDULED_SLOT'
+  | 'CLASS_MISMATCH'
+  | 'UNKNOWN_CARD'
+  | 'IGNORED_INACTIVE';
+
+export type SigaSyncStatus =
+  | 'PENDING'
+  | 'RETRYING'
+  | 'SUCCESS'
+  | 'FAILED'
+  | 'DRY_RUN'
+  | 'SKIPPED';
+
+export interface SalaItem {
+  id: number;
+  codigo: string;
+  nome: string;
+  turma_padrao: string | null;
+  capacidade: number | null;
+  leitor_usb_label: string | null;
+  device_id: number | null;
+  is_active: boolean;
+  last_read_at: string | null;
+  created_at: string;
+  grades_count: number;
+  presencas_hoje: number;
+}
+
+export interface GradeHorariaItem {
+  id: number;
+  sala_id: number;
+  sala_codigo: string | null;
+  sala_nome: string | null;
+  turma: string;
+  disciplina: string;
+  professor_nome: string | null;
+  dia_semana: number;
+  hora_inicio: string;
+  hora_fim: string;
+  tolerancia_antes_min: number;
+  tolerancia_atraso_min: number;
+  siga_diario_id: string | null;
+  siga_turma_id: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface PresencaAulaItem {
+  id: number;
+  sala_id: number;
+  sala_codigo: string;
+  sala_nome: string;
+  grade_horaria_id: number | null;
+  disciplina: string | null;
+  turma_aula: string | null;
+  horario_aula: string | null;
+  student_id: number | null;
+  student_name: string | null;
+  enrollment_code: string | null;
+  student_grade_class: string | null;
+  card_uid: string;
+  school_date: string;
+  occurred_at: string;
+  ingested_at: string;
+  status: PresencaAulaStatus;
+  origem: 'USB_HID_SALA' | 'OFFLINE_SYNC' | 'MANUAL_COORDENACAO';
+  siga_sync_status: SigaSyncStatus;
+  observacao: string | null;
+}
+
+export interface ClassroomLiveAlertStudent {
+  student_id: number;
+  full_name: string;
+  enrollment_code: string;
+  grade_class: string;
+  gate_entered_at: string;
+}
+
+export interface ClassroomSummary {
+  school_date: string;
+  total_salas_ativas: number;
+  total_grades_hoje: number;
+  presencas_validas_hoje: number;
+  atrasos_hoje: number;
+  sem_grade_hoje: number;
+  siga_pendentes: number;
+  siga_sincronizados: number;
+  siga_falhas: number;
+  missing_in_classroom_alerts: ClassroomLiveAlertStudent[];
+}
+
+export interface SyncSigaLogItem {
+  id: number;
+  idempotency_key: string;
+  presenca_aula_id: number;
+  student_id: number;
+  student_name: string;
+  enrollment_code: string;
+  grade_horaria_id: number;
+  turma: string;
+  disciplina: string;
+  school_date: string;
+  status: SigaSyncStatus;
+  attempts: number;
+  http_status: number | null;
+  siga_endpoint: string | null;
+  response_summary: string | null;
+  error_message: string | null;
+  last_attempt_at: string | null;
+  synced_at: string | null;
+  created_at: string;
+}

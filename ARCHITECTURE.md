@@ -17,36 +17,41 @@ Este projeto implementa um **Sistema de Controle de Acesso Escolar em Nuvem** pr
 
 ---
 
-## 2. Topologia dos Componentes
+## 2. Topologia dos Componentes (Portaria + 14 Salas + SIGA Activesoft)
 
 ```mermaid
 flowchart LR
-    subgraph Portaria["Portaria da Escola (Edge)"]
-        RFID["Leitor RFID 125 kHz\n(EM4100) ou Simulador CLI"]
+    subgraph Edge["Escola CES Sarom (Edge / LAN)"]
+        HIK["Terminal Portaria\nHikvision DS-K1T804BEF\n(125 kHz • Buffer 100k)"]
+        USB["14 Salas de Aula\nLeitores USB HID 125 kHz +\nkiosk-sala (.offline_buffer)"]
     end
 
-    subgraph Cloud["Nuvem / Docker Compose"]
+    subgraph Cloud["Nuvem Ubuntu 24.04 (Docker Compose + Caddy HTTPS)"]
+        GW["portaria-gateway\n(ISUP 5.0 / ISAPI Digest\nDesacoplado de SDK)"]
         FE["Frontend Admin\n(React + TS + Tailwind + Nginx)"]
-        API["FastAPI Backend\n(Adapters + Motor de Acesso)"]
-        PG[("PostgreSQL 16\nEventos & Estado")]
+        API["FastAPI Backend\n(Portaria + Motor 14 Salas)"]
+        PG[("PostgreSQL 16\nAcesso, Salas, Grade & Logs")]
         RD[("Redis 7\nBroker & Locks")]
-        CW["Celery Worker\n(Sync Pull & Webhooks)"]
-        CB["Celery Beat\n(Healthcheck & Polling)"]
+        CW["Celery Worker\n(SIGA Sync httpx & Webhooks)"]
+        CB["Celery Beat\n(Reconciliação SIGA & Health)"]
     end
 
-    subgraph Ext["Serviço Externo (Opcional)"]
-        WH["Gateway Webhook /\nWhatsApp Responsáveis"]
+    subgraph Ext["Integrações Externas"]
+        SIGA["SIGA Activesoft\nvps12.activesoft.com.br/1435\n(Credencial Coordenação)"]
+        WH["Webhook Opcional\nResponsáveis"]
     end
 
-    RFID -- "Push HTTP / Lote Offline\n(X-Device-Token)" --> API
-    CW -- "Pull Sync (quando suportado)" --> RFID
+    HIK -- "HTTP Listening / ISUP / ISAPI Pull" --> GW
+    GW -- "POST /api/v1/ingest/events\n(X-Device-Token)" --> API
+    USB -- "POST /api/v1/salas/leitura\n(X-Device-Token + Lote Offline)" --> API
     FE -- "REST JWT (/api/v1)" --> API
     API <--> PG
     API --> RD
     RD <--> CW
     CB --> RD
     CW <--> PG
-    CW -- "POST assíncrono c/ retry\n(se ativo)" --> WH
+    CW -- "httpx Sessão/CSRF + Backoff\n(Idempotency-Key)" --> SIGA
+    CW -- "POST HMAC (se ativo)" --> WH
 ```
 
 ---
@@ -162,10 +167,26 @@ Independentemente do formato bruto enviado pelo equipamento, todo adaptador prod
 - **`unknown_card_reads`**: Últimas leituras de cartões não vinculados para auditoria e **captura rápida em 1 clique** na tela de cadastro do aluno (basta encostar o cartão novo no leitor da portaria e clicar em *"Usar último cartão lido"* no navegador).
 - **`notification_logs`**: Fila auditável de envios ao webhook externo (`access_event_id`, `guardian_id`, `status`, `attempts`, `response_code`, `error_message`).
 - **`system_settings`**: Configurações globais persistidas no banco (ativação global do webhook de notificações, URL, segredo HMAC, debounce customizável).
+- **`salas`**: Catálogo das 14 salas físicas (`sala-01` .. `sala-14`), turma padrão, rótulo do leitor USB HID 125 kHz e timestamp da última leitura (`last_read_at`).
+- **`grades_horarias`**: Grade horária semanal por sala (`sala_id`, `turma`, `disciplina`, `professor_nome`, `dia_semana`, `hora_inicio`, `hora_fim`, `tolerancia_antes_min`, `tolerancia_atraso_min`, `siga_diario_id`, `siga_turma_id`).
+- **`presencas_aula`**: Presença passiva auditável por aula (`PRESENT`, `LATE`, `UNSCHEDULED_SLOT`, `CLASS_MISMATCH`, `UNKNOWN_CARD`, `IGNORED_INACTIVE`), usando o mesmo cartão EM4100 normalizado da portaria e dupla idempotência: `(device_id, external_event_id)` para retries de rede do `kiosk-sala` e `(student_id, grade_horaria_id, school_date)` para múltiplos toques na mesma aula. Inclui cruzamento em tempo real **Portaria × Salas** (alertando alunos com `ENTRY` ativa na portaria sem presença em sala).
+- **`sync_siga_logs`**: Fila transacional e painel de auditoria de sincronização com o **SIGA Activesoft** (`vps12.activesoft.com.br/1435`) via `Celery + httpx` (`idempotency_key` única `siga:{data}:g{grade_id}:s{student_id}`, status `PENDING`, `RETRYING`, `SUCCESS`, `FAILED`, `DRY_RUN`, código HTTP, tentativas com backoff exponencial e resumo de payload/resposta).
 
 ---
 
-## 7. Segurança, Observabilidade e Operação Diária
+## 7. Microserviço `portaria-gateway/` e Agente `kiosk-sala/`
+
+1. **`portaria-gateway/` (Isolamento do Terminal Hikvision DS-K1T804BEF):**
+   - Mantém o `backend/` FastAPI 100% livre de SDK C++ proprietário.
+   - Recebe pushes HTTP Listening (`multipart/form-data` com `event_log`, JSON `AccessControllerEvent` ou XML `EventNotificationAlert`), suporta listener TCP opcional para quadros `ISUP/EHome 5.0` e poller `ISAPI` paginado (`DigestAuth` em `/ISAPI/AccessControl/AcsEvent?format=json`) para drenar o buffer interno de ~100.000 eventos offline do terminal.
+   - Filtra eventos `major=5` de cartão válido (`subEventType` `{1, 38, 39, 75}`), gera ID idempotente `hik-{deviceSN}-{serialNo}`, mantém buffer local de contingência em disco e entrega via `POST /api/v1/ingest/events`.
+2. **`kiosk-sala/` (Agente Resiliente para os 14 Leitores USB HID 125 kHz):**
+   - Roda em segundo plano nos 14 PCs das salas de aula (`listen-evdev` exclusivo no Linux ou `listen-stdin` / Task Scheduler no Windows) sem exigir login de professor.
+   - Persiste leituras em `.offline_buffer_<sala_id>.json` com escrita atômica quando a internet oscila e sincroniza em lote em background para `POST /api/v1/salas/leitura`.
+
+---
+
+## 8. Segurança, Observabilidade e Operação Diária
 
 - **Segurança:**
   - Painel administrativo protegido por `Bearer JWT` (OAuth2 Password Flow, senhas com hash `bcrypt`).

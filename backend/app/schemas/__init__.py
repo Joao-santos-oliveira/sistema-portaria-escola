@@ -1,9 +1,15 @@
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
-from app.models import AccessEventType, NotificationStatus
+from app.models import (
+    AccessEventType,
+    NotificationStatus,
+    PresencaAulaOrigem,
+    PresencaAulaStatus,
+    SigaSyncStatus,
+)
 
 
 # ==============================================================================
@@ -431,4 +437,216 @@ class NotificationLogRead(BaseModel):
     response_code: int | None
     error_message: str | None
     sent_at: datetime | None
+    created_at: datetime
+
+
+# ==============================================================================
+# 14 Salas de Aula, Grade Horária, Presença Passiva & SIGA Activesoft
+# ==============================================================================
+class SalaCreate(BaseModel):
+    codigo: str = Field(min_length=2, max_length=80, description="Ex: sala-01")
+    nome: str = Field(min_length=2, max_length=200, description="Ex: Sala 01 - 6º Ano EF")
+    turma_padrao: str | None = Field(default=None, max_length=100)
+    capacidade: int | None = Field(default=35, ge=1, le=200)
+    leitor_usb_label: str | None = Field(default=None, max_length=160)
+    device_id: int | None = None
+    is_active: bool = True
+
+
+class SalaUpdate(BaseModel):
+    nome: str | None = Field(default=None, min_length=2, max_length=200)
+    turma_padrao: str | None = None
+    capacidade: int | None = Field(default=None, ge=1, le=200)
+    leitor_usb_label: str | None = None
+    device_id: int | None = None
+    is_active: bool | None = None
+
+
+class SalaRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    codigo: str
+    nome: str
+    turma_padrao: str | None
+    capacidade: int | None
+    leitor_usb_label: str | None
+    device_id: int | None
+    is_active: bool
+    last_read_at: datetime | None
+    created_at: datetime
+    grades_count: int = 0
+    presencas_hoje: int = 0
+
+
+class GradeHorariaCreate(BaseModel):
+    sala_id: int
+    turma: str = Field(min_length=1, max_length=100)
+    disciplina: str = Field(min_length=1, max_length=160)
+    professor_nome: str | None = Field(default=None, max_length=200)
+    dia_semana: int = Field(ge=0, le=6, description="0=Segunda .. 6=Domingo")
+    hora_inicio: time
+    hora_fim: time
+    tolerancia_antes_min: int = Field(default=10, ge=0, le=60)
+    tolerancia_atraso_min: int = Field(default=15, ge=0, le=120)
+    siga_diario_id: str | None = Field(default=None, max_length=100)
+    siga_turma_id: str | None = Field(default=None, max_length=100)
+    is_active: bool = True
+
+
+class GradeHorariaUpdate(BaseModel):
+    sala_id: int | None = None
+    turma: str | None = Field(default=None, min_length=1, max_length=100)
+    disciplina: str | None = Field(default=None, min_length=1, max_length=160)
+    professor_nome: str | None = None
+    dia_semana: int | None = Field(default=None, ge=0, le=6)
+    hora_inicio: time | None = None
+    hora_fim: time | None = None
+    tolerancia_antes_min: int | None = Field(default=None, ge=0, le=60)
+    tolerancia_atraso_min: int | None = Field(default=None, ge=0, le=120)
+    siga_diario_id: str | None = None
+    siga_turma_id: str | None = None
+    is_active: bool | None = None
+
+
+class GradeHorariaRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    sala_id: int
+    sala_codigo: str | None = None
+    sala_nome: str | None = None
+    turma: str
+    disciplina: str
+    professor_nome: str | None
+    dia_semana: int
+    hora_inicio: time
+    hora_fim: time
+    tolerancia_antes_min: int
+    tolerancia_atraso_min: int
+    siga_diario_id: str | None
+    siga_turma_id: str | None
+    is_active: bool
+    created_at: datetime
+
+
+class SalaReadingInput(BaseModel):
+    sala_id: str | int = Field(description="Código (ex: 'sala-01') ou ID numérico da sala")
+    card_uid: str = Field(min_length=1, max_length=128)
+    timestamp: datetime | str | None = None
+    event_id: str | None = None
+    is_offline_sync: bool = False
+
+
+class SalaBatchEventItem(BaseModel):
+    sala_id: str | int | None = None
+    card_uid: str = Field(min_length=1, max_length=128)
+    timestamp: datetime | str | None = None
+    event_id: str | None = None
+    is_offline_sync: bool = False
+
+
+class SalaBatchReadingInput(BaseModel):
+    sala_id: str | int | None = None
+    events: list[SalaBatchEventItem] = Field(min_length=1, max_length=2000)
+
+
+class SalaReadingResultItem(BaseModel):
+    external_event_id: str
+    sala_codigo: str
+    card_uid: str
+    result_status: str  # "registered" | "already_registered" | "already_processed_event"
+    attendance_status: PresencaAulaStatus
+    presenca_id: int | None = None
+    student_id: int | None = None
+    student_name: str | None = None
+    student_grade_class: str | None = None
+    grade_horaria_id: int | None = None
+    disciplina: str | None = None
+    occurred_at: datetime
+    siga_queued: bool = False
+    detail: str | None = None
+
+
+class SalaReadingResponse(BaseModel):
+    total_received: int
+    registered: int
+    duplicates_skipped: int
+    siga_queued_count: int
+    results: list[SalaReadingResultItem]
+
+
+class PresencaAulaRead(BaseModel):
+    id: int
+    sala_id: int
+    sala_codigo: str
+    sala_nome: str
+    grade_horaria_id: int | None
+    disciplina: str | None
+    turma_aula: str | None
+    horario_aula: str | None
+    student_id: int | None
+    student_name: str | None
+    enrollment_code: str | None
+    student_grade_class: str | None
+    card_uid: str
+    school_date: date
+    occurred_at: datetime
+    ingested_at: datetime
+    status: PresencaAulaStatus
+    origem: PresencaAulaOrigem
+    siga_sync_status: SigaSyncStatus
+    observacao: str | None
+
+
+class ManualClassroomAttendanceRequest(BaseModel):
+    sala_id: int
+    grade_horaria_id: int
+    student_id: int
+    occurred_at: datetime | None = None
+    observacao: str | None = Field(
+        default="Presença lançada manualmente pela coordenação", max_length=500
+    )
+
+
+class ClassroomLiveAlertStudent(BaseModel):
+    student_id: int
+    full_name: str
+    enrollment_code: str
+    grade_class: str
+    gate_entered_at: datetime
+
+
+class ClassroomSummaryResponse(BaseModel):
+    school_date: date
+    total_salas_ativas: int
+    total_grades_hoje: int
+    presencas_validas_hoje: int
+    atrasos_hoje: int
+    sem_grade_hoje: int
+    siga_pendentes: int
+    siga_sincronizados: int
+    siga_falhas: int
+    missing_in_classroom_alerts: list[ClassroomLiveAlertStudent]
+
+
+class SyncSigaLogRead(BaseModel):
+    id: int
+    idempotency_key: str
+    presenca_aula_id: int
+    student_id: int
+    student_name: str
+    enrollment_code: str
+    grade_horaria_id: int
+    turma: str
+    disciplina: str
+    school_date: date
+    status: SigaSyncStatus
+    attempts: int
+    http_status: int | None
+    siga_endpoint: str | None
+    response_summary: str | None
+    error_message: str | None
+    last_attempt_at: datetime | None
+    synced_at: datetime | None
     created_at: datetime

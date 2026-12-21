@@ -1,0 +1,15 @@
+[Unit]
+Description=Agente Passivo Leitor RFID 125 kHz Sala de Aula (CES Sarom)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ces-kiosk-sala
+EnvironmentFile=/opt/ces-kiosk-sala/.env
+ExecStart=/usr/bin/python3 /opt/ces-kiosk-sala/kiosk_agent.py listen-evdev --device-path ${USB_HID_EVDEV_PATH}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

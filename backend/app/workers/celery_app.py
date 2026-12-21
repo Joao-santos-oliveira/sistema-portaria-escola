@@ -8,7 +8,7 @@ celery_app = Celery(
     "ces_portaria_workers",
     broker=settings.CELERY_BROKER_URL,
     backend=settings.CELERY_RESULT_BACKEND,
-    include=["app.workers.tasks"],
+    include=["app.workers.tasks", "app.workers.siga_sync"],
 )
 
 celery_app.conf.update(
@@ -26,6 +26,10 @@ celery_app.conf.update(
         "retry-failed-notifications": {
             "task": "app.workers.tasks.retry_failed_notifications_task",
             "schedule": 180.0,  # A cada 3 minutos reprocessa notificações com falha transitória
+        },
+        "reconcile-pending-siga-logs": {
+            "task": "app.workers.siga_sync.reconcile_pending_siga_logs_task",
+            "schedule": 300.0,  # A cada 5 minutos garante sincronia de presenças pendentes no SIGA
         },
     },
 )

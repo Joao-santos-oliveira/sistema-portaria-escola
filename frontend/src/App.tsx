@@ -4,6 +4,7 @@ import { getStoredToken } from './lib/api';
 import { AppLayout } from './components/AppLayout';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { ClassroomsPage } from './pages/ClassroomsPage';
 import { AnalyticsBiPage } from './pages/AnalyticsBiPage';
 import { StudentsPage } from './pages/StudentsPage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -27,6 +28,14 @@ export default function App() {
           element={
             <ProtectedRoute>
               <DashboardPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/salas"
+          element={
+            <ProtectedRoute>
+              <ClassroomsPage />
             </ProtectedRoute>
           }
         />

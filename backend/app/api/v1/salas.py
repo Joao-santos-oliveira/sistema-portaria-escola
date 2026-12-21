@@ -1,0 +1,660 @@
+from datetime import UTC, date, datetime
+from typing import Annotated
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.api.deps import get_authenticated_device, get_current_user
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.core.school_classes import pedagogical_sort_key
+from app.models import (
+    Device,
+    GradeHoraria,
+    PresencaAula,
+    PresencaAulaOrigem,
+    PresencaAulaStatus,
+    Sala,
+    SigaSyncStatus,
+    Student,
+    SyncSigaLog,
+    User,
+)
+from app.schemas import (
+    ClassroomSummaryResponse,
+    GradeHorariaCreate,
+    GradeHorariaRead,
+    GradeHorariaUpdate,
+    ManualClassroomAttendanceRequest,
+    PresencaAulaRead,
+    SalaBatchReadingInput,
+    SalaCreate,
+    SalaRead,
+    SalaReadingInput,
+    SalaReadingResponse,
+    SalaUpdate,
+    SyncSigaLogRead,
+)
+from app.services.access_engine import compute_school_date
+from app.services.classroom_engine import (
+    build_siga_idempotency_key,
+    find_students_at_gate_but_missing_in_classrooms,
+    ingest_classroom_readings,
+    seed_default_14_salas,
+    seed_demo_classroom_schedules,
+)
+from app.workers.siga_sync import enqueue_siga_sync_safe, process_siga_sync_log
+
+router = APIRouter(tags=["14 Salas de Aula, Grade Horária & SIGA Activesoft"])
+
+
+def _serialize_presenca(p: PresencaAula) -> PresencaAulaRead:
+    gr = p.grade_horaria
+    horario_str = (
+        f"{gr.hora_inicio.strftime('%H:%M')}–{gr.hora_fim.strftime('%H:%M')}"
+        if gr
+        else None
+    )
+    return PresencaAulaRead(
+        id=p.id,
+        sala_id=p.sala_id,
+        sala_codigo=p.sala.codigo if p.sala else "sala",
+        sala_nome=p.sala.nome if p.sala else "Sala",
+        grade_horaria_id=p.grade_horaria_id,
+        disciplina=gr.disciplina if gr else None,
+        turma_aula=gr.turma if gr else None,
+        horario_aula=horario_str,
+        student_id=p.student_id,
+        student_name=p.student.full_name if p.student else None,
+        enrollment_code=p.student.enrollment_code if p.student else None,
+        student_grade_class=p.student.grade_class if p.student else None,
+        card_uid=p.card_uid,
+        school_date=p.school_date,
+        occurred_at=p.occurred_at,
+        ingested_at=p.ingested_at,
+        status=p.status,
+        origem=p.origem,
+        siga_sync_status=p.siga_sync_status,
+        observacao=p.observacao,
+    )
+
+
+# ==============================================================================
+# 1. Coleta Passiva de Leitores USB HID 125 kHz nas 14 Salas (X-Device-Token)
+# ==============================================================================
+@router.post("/salas/leitura", response_model=SalaReadingResponse)
+async def ingest_sala_leitura(
+    payload: SalaReadingInput | SalaBatchReadingInput,
+    device: Annotated[Device, Depends(get_authenticated_device)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SalaReadingResponse:
+    """
+    Endpoint passivo acionado pelos 14 agentes `kiosk-sala/` (emuladores USB HID 125 kHz)
+    sem exigir login de professor. Aceita leitura individual ou lote de recuperação offline.
+    """
+    if isinstance(payload, SalaReadingInput):
+        readings = [payload]
+    else:
+        readings = []
+        for ev in payload.events:
+            resolved_sala = ev.sala_id if ev.sala_id is not None else payload.sala_id
+            if resolved_sala is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Informe 'sala_id' no envelope do lote ou em cada item de 'events'.",
+                )
+            readings.append(
+                SalaReadingInput(
+                    sala_id=resolved_sala,
+                    card_uid=ev.card_uid,
+                    timestamp=ev.timestamp,
+                    event_id=ev.event_id,
+                    is_offline_sync=ev.is_offline_sync,
+                )
+            )
+
+    try:
+        return await ingest_classroom_readings(
+            db,
+            device=device,
+            readings=readings,
+            siga_dispatcher=enqueue_siga_sync_safe,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ==============================================================================
+# 2. Gestão das 14 Salas de Aula (JWT)
+# ==============================================================================
+@router.get("/salas", response_model=list[SalaRead])
+async def list_salas(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+) -> list[SalaRead]:
+    today = compute_school_date(datetime.now(UTC))
+    salas = list((await db.execute(select(Sala).order_by(Sala.codigo.asc()))).scalars().all())
+
+    grades_cnt_rows = (
+        await db.execute(
+            select(GradeHoraria.sala_id, func.count(GradeHoraria.id))
+            .where(GradeHoraria.is_active.is_(True))
+            .group_by(GradeHoraria.sala_id)
+        )
+    ).all()
+    grades_map = {sid: cnt for sid, cnt in grades_cnt_rows}
+
+    pres_cnt_rows = (
+        await db.execute(
+            select(PresencaAula.sala_id, func.count(PresencaAula.id))
+            .where(
+                PresencaAula.school_date == today,
+                PresencaAula.status.in_([PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE]),
+            )
+            .group_by(PresencaAula.sala_id)
+        )
+    ).all()
+    pres_map = {sid: cnt for sid, cnt in pres_cnt_rows}
+
+    out: list[SalaRead] = []
+    for s in salas:
+        item = SalaRead.model_validate(s)
+        item.grades_count = grades_map.get(s.id, 0)
+        item.presencas_hoje = pres_map.get(s.id, 0)
+        out.append(item)
+    return out
+
+
+@router.post("/salas", response_model=SalaRead, status_code=status.HTTP_201_CREATED)
+async def create_sala(
+    payload: SalaCreate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+) -> SalaRead:
+    code = payload.codigo.strip().lower()
+    dup = (await db.execute(select(Sala).where(Sala.codigo == code))).scalar_one_or_none()
+    if dup is not None:
+        raise HTTPException(status_code=409, detail=f"Já existe uma sala com código '{code}'.")
+
+    sala = Sala(
+        codigo=code,
+        nome=payload.nome.strip(),
+        turma_padrao=payload.turma_padrao.strip() if payload.turma_padrao else None,
+        capacidade=payload.capacidade,
+        leitor_usb_label=payload.leitor_usb_label.strip() if payload.leitor_usb_label else None,
+        device_id=payload.device_id,
+        is_active=payload.is_active,
+    )
+    db.add(sala)
+    await db.commit()
+    await db.refresh(sala)
+    return SalaRead.model_validate(sala)
+
+
+@router.post("/salas/seed-14", response_model=list[SalaRead])
+async def seed_14_salas_endpoint(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+    include_sample_schedules: bool = Query(default=False),
+) -> list[SalaRead]:
+    cfg = get_settings()
+    hub_dev = (
+        await db.execute(
+            select(Device).where(Device.device_code == cfg.DEFAULT_CLASSROOM_DEVICE_ID)
+        )
+    ).scalar_one_or_none()
+    salas = await seed_default_14_salas(
+        db, default_device_id=hub_dev.id if hub_dev else None
+    )
+    if include_sample_schedules:
+        await seed_demo_classroom_schedules(db, salas)
+    await db.commit()
+    return await list_salas(db=db, _=_)
+
+
+@router.patch("/salas/{sala_id}", response_model=SalaRead)
+async def update_sala(
+    sala_id: int,
+    payload: SalaUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+) -> SalaRead:
+    sala = (await db.execute(select(Sala).where(Sala.id == sala_id))).scalar_one_or_none()
+    if sala is None:
+        raise HTTPException(status_code=404, detail="Sala não encontrada.")
+
+    if payload.nome is not None:
+        sala.nome = payload.nome.strip()
+    if payload.turma_padrao is not None:
+        sala.turma_padrao = payload.turma_padrao.strip() or None
+    if payload.capacidade is not None:
+        sala.capacidade = payload.capacidade
+    if payload.leitor_usb_label is not None:
+        sala.leitor_usb_label = payload.leitor_usb_label.strip() or None
+    if payload.device_id is not None:
+        sala.device_id = payload.device_id
+    if payload.is_active is not None:
+        sala.is_active = payload.is_active
+
+    await db.commit()
+    await db.refresh(sala)
+    return SalaRead.model_validate(sala)
+
+
+# ==============================================================================
+# 3. Gestão de Grade Horária das Salas (JWT)
+# ==============================================================================
+@router.get("/salas/grades", response_model=list[GradeHorariaRead])
+async def list_grades_horarias(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+    sala_id: int | None = Query(default=None),
+    turma: str | None = Query(default=None),
+    dia_semana: int | None = Query(default=None, ge=0, le=6),
+) -> list[GradeHorariaRead]:
+    stmt = select(GradeHoraria).options(selectinload(GradeHoraria.sala))
+    if sala_id is not None:
+        stmt = stmt.where(GradeHoraria.sala_id == sala_id)
+    if turma and turma.strip():
+        stmt = stmt.where(GradeHoraria.turma == turma.strip())
+    if dia_semana is not None:
+        stmt = stmt.where(GradeHoraria.dia_semana == dia_semana)
+
+    stmt = stmt.order_by(GradeHoraria.dia_semana.asc(), GradeHoraria.hora_inicio.asc())
+    rows = list((await db.execute(stmt)).scalars().all())
+    rows.sort(
+        key=lambda g: (
+            g.dia_semana,
+            pedagogical_sort_key(g.turma),
+            g.hora_inicio,
+        )
+    )
+
+    out: list[GradeHorariaRead] = []
+    for g in rows:
+        item = GradeHorariaRead.model_validate(g)
+        item.sala_codigo = g.sala.codigo if g.sala else None
+        item.sala_nome = g.sala.nome if g.sala else None
+        out.append(item)
+    return out
+
+
+@router.post("/salas/grades", response_model=GradeHorariaRead, status_code=status.HTTP_201_CREATED)
+async def create_grade_horaria(
+    payload: GradeHorariaCreate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+) -> GradeHorariaRead:
+    sala = (await db.execute(select(Sala).where(Sala.id == payload.sala_id))).scalar_one_or_none()
+    if sala is None:
+        raise HTTPException(status_code=404, detail="Sala informada não existe.")
+
+    if payload.hora_fim <= payload.hora_inicio:
+        raise HTTPException(
+            status_code=400, detail="hora_fim deve ser posterior a hora_inicio."
+        )
+
+    grade = GradeHoraria(
+        sala_id=payload.sala_id,
+        turma=payload.turma.strip(),
+        disciplina=payload.disciplina.strip(),
+        professor_nome=payload.professor_nome.strip() if payload.professor_nome else None,
+        dia_semana=payload.dia_semana,
+        hora_inicio=payload.hora_inicio,
+        hora_fim=payload.hora_fim,
+        tolerancia_antes_min=payload.tolerancia_antes_min,
+        tolerancia_atraso_min=payload.tolerancia_atraso_min,
+        siga_diario_id=payload.siga_diario_id.strip() if payload.siga_diario_id else None,
+        siga_turma_id=payload.siga_turma_id.strip() if payload.siga_turma_id else None,
+        is_active=payload.is_active,
+    )
+    db.add(grade)
+    await db.commit()
+    await db.refresh(grade)
+
+    item = GradeHorariaRead.model_validate(grade)
+    item.sala_codigo = sala.codigo
+    item.sala_nome = sala.nome
+    return item
+
+
+@router.patch("/salas/grades/{grade_id}", response_model=GradeHorariaRead)
+async def update_grade_horaria(
+    grade_id: int,
+    payload: GradeHorariaUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+) -> GradeHorariaRead:
+    grade = (
+        await db.execute(
+            select(GradeHoraria)
+            .options(selectinload(GradeHoraria.sala))
+            .where(GradeHoraria.id == grade_id)
+        )
+    ).scalar_one_or_none()
+    if grade is None:
+        raise HTTPException(status_code=404, detail="Horário de aula não encontrado.")
+
+    for field_name in (
+        "sala_id",
+        "dia_semana",
+        "hora_inicio",
+        "hora_fim",
+        "tolerancia_antes_min",
+        "tolerancia_atraso_min",
+        "is_active",
+    ):
+        val = getattr(payload, field_name)
+        if val is not None:
+            setattr(grade, field_name, val)
+
+    if payload.turma is not None:
+        grade.turma = payload.turma.strip()
+    if payload.disciplina is not None:
+        grade.disciplina = payload.disciplina.strip()
+    if payload.professor_nome is not None:
+        grade.professor_nome = payload.professor_nome.strip() or None
+    if payload.siga_diario_id is not None:
+        grade.siga_diario_id = payload.siga_diario_id.strip() or None
+    if payload.siga_turma_id is not None:
+        grade.siga_turma_id = payload.siga_turma_id.strip() or None
+
+    await db.commit()
+    await db.refresh(grade)
+    item = GradeHorariaRead.model_validate(grade)
+    item.sala_codigo = grade.sala.codigo if grade.sala else None
+    item.sala_nome = grade.sala.nome if grade.sala else None
+    return item
+
+
+@router.delete("/salas/grades/{grade_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_grade_horaria(
+    grade_id: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+) -> None:
+    grade = (
+        await db.execute(select(GradeHoraria).where(GradeHoraria.id == grade_id))
+    ).scalar_one_or_none()
+    if grade is None:
+        raise HTTPException(status_code=404, detail="Horário de aula não encontrado.")
+    await db.delete(grade)
+    await db.commit()
+
+
+# ==============================================================================
+# 4. Auditoria de Presença por Aula & Cruzamento Portaria × Salas (JWT)
+# ==============================================================================
+@router.get("/salas/resumo", response_model=ClassroomSummaryResponse)
+async def get_classroom_daily_summary(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+    target_date: date | None = Query(default=None),
+) -> ClassroomSummaryResponse:
+    cfg = get_settings()
+    eff_date = target_date or compute_school_date(datetime.now(UTC))
+    # Dia da semana no calendário local
+    weekday = eff_date.weekday()
+
+    total_salas = (
+        await db.scalar(select(func.count(Sala.id)).where(Sala.is_active.is_(True)))
+    ) or 0
+    total_grades_hoje = (
+        await db.scalar(
+            select(func.count(GradeHoraria.id)).where(
+                GradeHoraria.dia_semana == weekday,
+                GradeHoraria.is_active.is_(True),
+            )
+        )
+    ) or 0
+
+    pres_rows = list(
+        (
+            await db.execute(
+                select(PresencaAula.status).where(PresencaAula.school_date == eff_date)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    validas = sum(
+        1 for st in pres_rows if st in (PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE)
+    )
+    atrasos = sum(1 for st in pres_rows if st == PresencaAulaStatus.LATE)
+    sem_grade = sum(1 for st in pres_rows if st == PresencaAulaStatus.UNSCHEDULED_SLOT)
+
+    siga_rows = list(
+        (
+            await db.execute(
+                select(SyncSigaLog.status)
+                .join(PresencaAula, SyncSigaLog.presenca_aula_id == PresencaAula.id)
+                .where(PresencaAula.school_date == eff_date)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    siga_pendentes = sum(
+        1 for s in siga_rows if s in (SigaSyncStatus.PENDING, SigaSyncStatus.RETRYING)
+    )
+    siga_sincronizados = sum(
+        1 for s in siga_rows if s in (SigaSyncStatus.SUCCESS, SigaSyncStatus.DRY_RUN)
+    )
+    siga_falhas = sum(1 for s in siga_rows if s == SigaSyncStatus.FAILED)
+
+    missing_alerts = await find_students_at_gate_but_missing_in_classrooms(db, eff_date)
+
+    return ClassroomSummaryResponse(
+        school_date=eff_date,
+        total_salas_ativas=total_salas,
+        total_grades_hoje=total_grades_hoje,
+        presencas_validas_hoje=validas,
+        atrasos_hoje=atrasos,
+        sem_grade_hoje=sem_grade,
+        siga_pendentes=siga_pendentes,
+        siga_sincronizados=siga_sincronizados,
+        siga_falhas=siga_falhas,
+        missing_in_classroom_alerts=missing_alerts,
+    )
+
+
+@router.get("/salas/presencas", response_model=list[PresencaAulaRead])
+async def list_presencas_aula(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+    school_date: date | None = Query(default=None),
+    sala_id: int | None = Query(default=None),
+    turma: str | None = Query(default=None),
+    grade_horaria_id: int | None = Query(default=None),
+    status_filter: PresencaAulaStatus | None = Query(default=None, alias="status"),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[PresencaAulaRead]:
+    eff_date = school_date or compute_school_date(datetime.now(UTC))
+    stmt = (
+        select(PresencaAula)
+        .options(
+            selectinload(PresencaAula.sala),
+            selectinload(PresencaAula.grade_horaria),
+            selectinload(PresencaAula.student),
+        )
+        .where(PresencaAula.school_date == eff_date)
+    )
+    if sala_id is not None:
+        stmt = stmt.where(PresencaAula.sala_id == sala_id)
+    if grade_horaria_id is not None:
+        stmt = stmt.where(PresencaAula.grade_horaria_id == grade_horaria_id)
+    if status_filter is not None:
+        stmt = stmt.where(PresencaAula.status == status_filter)
+    if turma and turma.strip():
+        stmt = stmt.join(Student, PresencaAula.student_id == Student.id).where(
+            Student.grade_class == turma.strip()
+        )
+
+    stmt = stmt.order_by(PresencaAula.occurred_at.desc(), PresencaAula.id.desc()).limit(limit)
+    rows = list((await db.execute(stmt)).scalars().all())
+    return [_serialize_presenca(p) for p in rows]
+
+
+@router.post(
+    "/salas/presencas/manual",
+    response_model=PresencaAulaRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_manual_classroom_attendance(
+    payload: ManualClassroomAttendanceRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+) -> PresencaAulaRead:
+    sala = (await db.execute(select(Sala).where(Sala.id == payload.sala_id))).scalar_one_or_none()
+    grade = (
+        await db.execute(select(GradeHoraria).where(GradeHoraria.id == payload.grade_horaria_id))
+    ).scalar_one_or_none()
+    student = (
+        await db.execute(select(Student).where(Student.id == payload.student_id))
+    ).scalar_one_or_none()
+    device = (await db.execute(select(Device).order_by(Device.id.asc()).limit(1))).scalar_one_or_none()
+
+    if not sala or not grade or not student or not device:
+        raise HTTPException(
+            status_code=404,
+            detail="Sala, Grade Horária, Aluno ou Dispositivo não encontrado.",
+        )
+
+    occ = payload.occurred_at or datetime.now(UTC)
+    occ_utc = occ if occ.tzinfo else occ.replace(tzinfo=get_settings().school_tz).astimezone(UTC)
+    school_dt = compute_school_date(occ_utc)
+
+    existing = (
+        await db.execute(
+            select(PresencaAula)
+            .options(
+                selectinload(PresencaAula.sala),
+                selectinload(PresencaAula.grade_horaria),
+                selectinload(PresencaAula.student),
+            )
+            .where(
+                PresencaAula.student_id == student.id,
+                PresencaAula.grade_horaria_id == grade.id,
+                PresencaAula.school_date == school_dt,
+                PresencaAula.status.in_([PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE]),
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return _serialize_presenca(existing)
+
+    presenca = PresencaAula(
+        sala_id=sala.id,
+        grade_horaria_id=grade.id,
+        student_id=student.id,
+        device_id=device.id,
+        external_event_id=f"cls-manual-{uuid.uuid4().hex[:16]}",
+        school_date=school_dt,
+        raw_card_uid=student.card_uid or f"SEMCARTAO-{student.id:04d}",
+        card_uid=student.card_uid or f"SEMCARTAO-{student.id:04d}",
+        occurred_at=occ_utc,
+        ingested_at=datetime.now(UTC),
+        status=PresencaAulaStatus.PRESENT,
+        origem=PresencaAulaOrigem.MANUAL_COORDENACAO,
+        siga_sync_status=SigaSyncStatus.PENDING,
+        observacao=payload.observacao,
+    )
+    db.add(presenca)
+    await db.flush()
+
+    idem_key = build_siga_idempotency_key(school_dt, grade.id, student.id)
+    siga_log = SyncSigaLog(
+        idempotency_key=idem_key,
+        presenca_aula_id=presenca.id,
+        student_id=student.id,
+        grade_horaria_id=grade.id,
+        status=SigaSyncStatus.PENDING,
+        attempts=0,
+    )
+    db.add(siga_log)
+    await db.commit()
+
+    enqueue_siga_sync_safe(siga_log.id)
+
+    loaded = (
+        await db.execute(
+            select(PresencaAula)
+            .options(
+                selectinload(PresencaAula.sala),
+                selectinload(PresencaAula.grade_horaria),
+                selectinload(PresencaAula.student),
+            )
+            .where(PresencaAula.id == presenca.id)
+        )
+    ).scalar_one()
+    return _serialize_presenca(loaded)
+
+
+# ==============================================================================
+# 5. Painel de Auditoria e Reenvio do SIGA Activesoft (JWT)
+# ==============================================================================
+@router.get("/siga/logs", response_model=list[SyncSigaLogRead])
+async def list_siga_sync_logs(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+    status_filter: SigaSyncStatus | None = Query(default=None, alias="status"),
+    limit: int = Query(default=60, ge=1, le=300),
+) -> list[SyncSigaLogRead]:
+    stmt = (
+        select(SyncSigaLog)
+        .options(
+            selectinload(SyncSigaLog.student),
+            selectinload(SyncSigaLog.grade_horaria),
+            selectinload(SyncSigaLog.presenca_aula),
+        )
+        .order_by(SyncSigaLog.created_at.desc(), SyncSigaLog.id.desc())
+        .limit(limit)
+    )
+    if status_filter is not None:
+        stmt = stmt.where(SyncSigaLog.status == status_filter)
+
+    rows = list((await db.execute(stmt)).scalars().all())
+    return [
+        SyncSigaLogRead(
+            id=row.id,
+            idempotency_key=row.idempotency_key,
+            presenca_aula_id=row.presenca_aula_id,
+            student_id=row.student_id,
+            student_name=row.student.full_name if row.student else "—",
+            enrollment_code=row.student.enrollment_code if row.student else "—",
+            grade_horaria_id=row.grade_horaria_id,
+            turma=row.grade_horaria.turma if row.grade_horaria else "—",
+            disciplina=row.grade_horaria.disciplina if row.grade_horaria else "—",
+            school_date=row.presenca_aula.school_date,
+            status=row.status,
+            attempts=row.attempts,
+            http_status=row.http_status,
+            siga_endpoint=row.siga_endpoint,
+            response_summary=row.response_summary,
+            error_message=row.error_message,
+            last_attempt_at=row.last_attempt_at,
+            synced_at=row.synced_at,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
+
+
+@router.post("/siga/logs/{log_id}/retry", response_model=SyncSigaLogRead)
+async def retry_siga_sync_log(
+    log_id: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+) -> SyncSigaLogRead:
+    log_obj = await process_siga_sync_log(db, log_id, raise_on_retryable=False)
+    if log_obj is None:
+        raise HTTPException(status_code=404, detail="Log de sincronização SIGA não encontrado.")
+
+    rows = await list_siga_sync_logs(db=db, _=_, status_filter=None, limit=300)
+    matched = next((r for r in rows if r.id == log_id), None)
+    if matched is None:
+        raise HTTPException(status_code=404, detail="Log não encontrado após atualização.")
+    return matched

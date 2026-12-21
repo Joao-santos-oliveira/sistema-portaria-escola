@@ -104,6 +104,34 @@ services:
       backend:
         condition: service_healthy
 
+  portaria_gateway:
+    build:
+      context: ./portaria-gateway
+      dockerfile: Dockerfile
+    container_name: sarom-portaria-gateway
+    restart: unless-stopped
+    env_file:
+      - .env.example
+    environment:
+      BACKEND_API_URL: http://backend:8000
+      PORTARIA_DEVICE_CODE: ${DEFAULT_DEVICE_ID:-portaria-principal-01}
+      PORTARIA_DEVICE_TOKEN: ${DEFAULT_DEVICE_TOKEN:-ces-device-token-portaria-01}
+      GATEWAY_BUFFER_FILE: /data/portaria_gateway_buffer.json
+      GATEWAY_CHECKPOINT_FILE: /data/portaria_gateway_checkpoint.json
+      TZ: ${SCHOOL_TIMEZONE:-America/Sao_Paulo}
+    ports:
+      - "${PORTARIA_GATEWAY_PORT:-8090}:8090"
+    volumes:
+      - gateway_data:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
   frontend:
     build:
       context: ./frontend
@@ -117,7 +145,10 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+      portaria_gateway:
+        condition: service_healthy
 
 volumes:
   postgres_data:
   redis_data:
+  gateway_data:

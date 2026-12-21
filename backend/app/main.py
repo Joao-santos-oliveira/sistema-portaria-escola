@@ -5,7 +5,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
-from app.api.v1 import auth, dashboard, devices, settings as settings_router, students
+from app.api.v1 import (
+    auth,
+    dashboard,
+    devices,
+    salas,
+    settings as settings_router,
+    students,
+)
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
 from app.services.bootstrap import bootstrap_initial_data
@@ -53,6 +60,7 @@ def create_application() -> FastAPI:
     application.include_router(students.router, prefix="/api/v1")
     application.include_router(devices.router, prefix="/api/v1")
     application.include_router(dashboard.router, prefix="/api/v1")
+    application.include_router(salas.router, prefix="/api/v1")
     application.include_router(settings_router.router, prefix="/api/v1")
 
     return application

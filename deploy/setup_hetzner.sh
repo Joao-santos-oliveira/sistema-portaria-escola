@@ -46,7 +46,8 @@ if [ ! -f "$APP_DIR/.env" ]; then
     GEN_SECRET="$(openssl rand -hex 32)"
     GEN_PG_PASS="$(openssl rand -hex 18)"
     GEN_ADMIN_PASS="Ces@$(openssl rand -hex 6)!"
-    GEN_DEV_TOKEN="ces-prod-$(openssl rand -hex 20)"
+    GEN_DEV_TOKEN="ces-prod-portaria-$(openssl rand -hex 18)"
+    GEN_SALAS_TOKEN="ces-prod-salas-$(openssl rand -hex 18)"
 
     cp "$APP_DIR/.env.example" "$APP_DIR/.env"
     sed -i "s|^APP_ENV=.*|APP_ENV=production|" "$APP_DIR/.env"
@@ -54,15 +55,19 @@ if [ ! -f "$APP_DIR/.env" ]; then
     sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=${GEN_PG_PASS}|" "$APP_DIR/.env"
     sed -i "s|^DEFAULT_ADMIN_PASSWORD=.*|DEFAULT_ADMIN_PASSWORD=${GEN_ADMIN_PASS}|" "$APP_DIR/.env"
     sed -i "s|^DEFAULT_DEVICE_TOKEN=.*|DEFAULT_DEVICE_TOKEN=${GEN_DEV_TOKEN}|" "$APP_DIR/.env"
+    sed -i "s|^DEFAULT_CLASSROOM_DEVICE_TOKEN=.*|DEFAULT_CLASSROOM_DEVICE_TOKEN=${GEN_SALAS_TOKEN}|" "$APP_DIR/.env"
     sed -i "s|^VITE_API_BASE_URL=.*|VITE_API_BASE_URL=|" "$APP_DIR/.env"
     chmod 600 "$APP_DIR/.env"
 
     echo "----------------------------------------------------------------------"
     echo "CREDENCIAIS DE PRODUÇÃO GERADAS (salvas em $APP_DIR/.env):"
-    echo "  Painel URL:          https://${DOMAIN}"
-    echo "  Admin E-mail:        portaria@cooperativaeducacionalsarom.com"
-    echo "  Admin Senha Inicial: ${GEN_ADMIN_PASS}"
-    echo "  X-Device-Token RFID: ${GEN_DEV_TOKEN}"
+    echo "  Painel URL:                 https://${DOMAIN}"
+    echo "  Admin E-mail:               portaria@cooperativaeducacionalsarom.com"
+    echo "  Admin Senha Inicial:        ${GEN_ADMIN_PASS}"
+    echo "  X-Device-Token (Portaria):  ${GEN_DEV_TOKEN}"
+    echo "  X-Device-Token (14 Salas):  ${GEN_SALAS_TOKEN}"
+    echo "  Webhook Hikvision Portaria: https://${DOMAIN}/hikvision/events"
+    echo "  Endpoint 14 Salas USB HID:  https://${DOMAIN}/api/v1/salas/leitura"
     echo "----------------------------------------------------------------------"
 fi
 

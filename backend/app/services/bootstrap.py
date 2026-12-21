@@ -6,6 +6,10 @@ from app.core.config import get_settings
 from app.core.security import hash_device_token, hash_password
 from app.models import Device, Guardian, Student, User
 from app.services.access_engine import get_or_create_system_settings
+from app.services.classroom_engine import (
+    seed_default_14_salas,
+    seed_demo_classroom_schedules,
+)
 
 
 DEMO_STUDENTS = [
@@ -56,7 +60,25 @@ async def bootstrap_initial_data(db: AsyncSession, seed_demo_students: bool = Tr
             )
         )
 
+    classroom_dev_res = await db.execute(
+        select(Device).where(Device.device_code == settings.DEFAULT_CLASSROOM_DEVICE_ID)
+    )
+    classroom_dev = classroom_dev_res.scalar_one_or_none()
+    if classroom_dev is None:
+        classroom_dev = Device(
+            device_code=settings.DEFAULT_CLASSROOM_DEVICE_ID,
+            name=settings.DEFAULT_CLASSROOM_DEVICE_NAME,
+            location="14 Salas de Aula (USB HID 125 kHz)",
+            adapter_type="generic_webhook",
+            api_token_hash=hash_device_token(settings.DEFAULT_CLASSROOM_DEVICE_TOKEN),
+            is_active=True,
+        )
+        db.add(classroom_dev)
+        await db.flush()
+
     if seed_demo_students and settings.APP_ENV == "development":
+        salas = await seed_default_14_salas(db, default_device_id=classroom_dev.id)
+        await seed_demo_classroom_schedules(db, salas)
         student_count = await db.scalar(select(func.count()).select_from(Student)) or 0
         if student_count == 0:
             for name, enrollment, grade, raw_card, g_name, g_phone in DEMO_STUDENTS:

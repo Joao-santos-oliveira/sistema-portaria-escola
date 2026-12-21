@@ -6,6 +6,7 @@ import { User } from '../types';
 
 const navItems = [
   { to: '/', label: 'Portaria' },
+  { to: '/salas', label: '14 Salas & SIGA' },
   { to: '/analytics', label: 'Dashboards & BI' },
   { to: '/alunos', label: 'Alunos & Cartões' },
   { to: '/relatorios', label: 'Auditoria' },

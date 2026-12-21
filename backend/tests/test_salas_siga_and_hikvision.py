@@ -1,0 +1,462 @@
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings, get_settings
+from app.models import SigaSyncStatus
+from app.workers.siga_sync import process_siga_sync_log
+
+
+@pytest.fixture
+def classroom_device_headers() -> dict[str, str]:
+    settings = get_settings()
+    return {
+        "X-Device-Token": settings.DEFAULT_CLASSROOM_DEVICE_TOKEN,
+        "X-Device-Code": settings.DEFAULT_CLASSROOM_DEVICE_ID,
+    }
+
+
+@pytest.mark.asyncio
+async def test_14_salas_passive_usb_attendance_schedule_resolution_and_idempotency(
+    client: httpx.AsyncClient,
+    admin_headers: dict[str, str],
+    device_headers: dict[str, str],
+    classroom_device_headers: dict[str, str],
+):
+    """
+    Valida a Entrega B (14 Salas de Aula + Grade Horária + Idempotência + Cruzamento Portaria × Salas):
+    1. Inicializa as 14 salas padrão (`sala-01` .. `sala-14`).
+    2. Cadastra Grade Horária na `sala-08` (`6º Ano EF`, Segunda-feira 07:00–07:50 e 07:50–08:40).
+    3. Cadastra alunos do `6º Ano EF` e do `7º Ano EF` com cartões EM4100.
+    4. Aluno entra na Portaria às 06:55 -> `/api/v1/salas/resumo` alerta que o aluno está na escola,
+       mas ainda sem presença registrada em sala (`missing_in_classroom_alerts`).
+    5. Leitura USB HID na `sala-08` às 07:05 -> classifica `PRESENT`, enfileira 1 `SyncSigaLog` e
+       remove o alerta de ausência em sala!
+    6. Múltiplas leituras na mesma aula:
+       - Mesmo `event_id` (retry de rede do `kiosk-sala`) -> `already_processed_event`;
+       - Novo toque de cartão às 07:12 na mesma aula -> `already_registered` (sem duplicar `PresencaAula` nem `SyncSigaLog`).
+    7. Na 2ª aula (07:50–08:40, tolerância atraso 10 min), leitura às 08:05 -> classifica `LATE`.
+    8. Aluno do `7º Ano EF` encostando cartão na aula do `6º Ano EF` -> `CLASS_MISMATCH` (não envia ao SIGA).
+    9. Leitura fora de horário de aula (15:30) -> `UNSCHEDULED_SLOT` (auditado, não envia ao SIGA).
+    10. Cartão desconhecido em sala -> `UNKNOWN_CARD` e disponível em `/api/v1/students/unknown-cards`.
+    """
+    # 1. Seed das 14 salas padrão
+    seed_resp = await client.post("/api/v1/salas/seed-14", headers=admin_headers)
+    assert seed_resp.status_code == 200
+    salas = seed_resp.json()
+    assert len(salas) == 14
+    sala_08 = next(s for s in salas if s["codigo"] == "sala-08")
+
+    # 2. Cadastrar 1ª e 2ª aulas de Segunda-feira (weekday=0 -> 2026-08-24 é Segunda-feira)
+    g1_resp = await client.post(
+        "/api/v1/salas/grades",
+        headers=admin_headers,
+        json={
+            "sala_id": sala_08["id"],
+            "turma": "6º Ano EF",
+            "disciplina": "Matemática",
+            "professor_nome": "Prof. Marcos",
+            "dia_semana": 0,
+            "hora_inicio": "07:00:00",
+            "hora_fim": "07:50:00",
+            "tolerancia_antes_min": 10,
+            "tolerancia_atraso_min": 10,
+            "siga_diario_id": "DIARIO-1435-MAT-6EF",
+            "siga_turma_id": "TURMA-6EF",
+        },
+    )
+    assert g1_resp.status_code == 201
+
+    g2_resp = await client.post(
+        "/api/v1/salas/grades",
+        headers=admin_headers,
+        json={
+            "sala_id": sala_08["id"],
+            "turma": "6º Ano EF",
+            "disciplina": "História",
+            "professor_nome": "Prof. Eduardo",
+            "dia_semana": 0,
+            "hora_inicio": "07:50:00",
+            "hora_fim": "08:40:00",
+            "tolerancia_antes_min": 5,
+            "tolerancia_atraso_min": 10,
+            "siga_diario_id": "DIARIO-1435-HIST-6EF",
+            "siga_turma_id": "TURMA-6EF",
+        },
+    )
+    assert g2_resp.status_code == 201
+
+    # 3. Cadastrar alunos
+    st_6ef = (
+        await client.post(
+            "/api/v1/students",
+            headers=admin_headers,
+            json={
+                "full_name": "Pedro Henrique Sarom",
+                "enrollment_code": "CES-SALA-01",
+                "grade_class": "6º Ano EF",
+                "card_uid": "0006543210",
+            },
+        )
+    ).json()
+
+    st_7ef = (
+        await client.post(
+            "/api/v1/students",
+            headers=admin_headers,
+            json={
+                "full_name": "Camila Costa",
+                "enrollment_code": "CES-SALA-02",
+                "grade_class": "7º Ano EF",
+                "card_uid": "0006543211",
+            },
+        )
+    ).json()
+    assert st_7ef["id"] > 0
+
+    # 4. Pedro passa na Portaria às 06:55 (Segunda-feira 2026-08-24)
+    gate_in = await client.post(
+        "/api/v1/ingest/events",
+        headers=device_headers,
+        json={
+            "event_id": "gate-pedro-0655",
+            "card_uid": "0006543210",
+            "occurred_at": "2026-08-24T06:55:00-03:00",
+        },
+    )
+    assert gate_in.status_code == 200
+    assert gate_in.json()["results"][0]["event_type"] == "ENTRY"
+
+    # Resumo das salas deve acusar Pedro na portaria sem leitura em sala
+    resumo_before = (
+        await client.get("/api/v1/salas/resumo?target_date=2026-08-24", headers=admin_headers)
+    ).json()
+    assert len(resumo_before["missing_in_classroom_alerts"]) == 1
+    assert resumo_before["missing_in_classroom_alerts"][0]["student_id"] == st_6ef["id"]
+
+    # 5. Pedro aproxima o mesmo cartão no leitor USB HID da sala-08 às 07:05 (sem login de professor)
+    tap_1 = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "event_id": "kiosk-s08-001",
+            "sala_id": "sala-08",
+            "card_uid": "0006543210",
+            "timestamp": "2026-08-24T07:05:00-03:00",
+        },
+    )
+    assert tap_1.status_code == 200
+    t1_data = tap_1.json()
+    assert t1_data["registered"] == 1
+    assert t1_data["siga_queued_count"] == 1
+    assert t1_data["results"][0]["attendance_status"] == "PRESENT"
+    assert t1_data["results"][0]["disciplina"] == "Matemática"
+
+    # Agora o alerta Portaria × Sala deve desaparecer!
+    resumo_after = (
+        await client.get("/api/v1/salas/resumo?target_date=2026-08-24", headers=admin_headers)
+    ).json()
+    assert resumo_after["missing_in_classroom_alerts"] == []
+    assert resumo_after["presencas_validas_hoje"] == 1
+
+    # 6a. Retry de rede com mesmo event_id -> idempotência de transporte
+    tap_retry = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "event_id": "kiosk-s08-001",
+            "sala_id": "sala-08",
+            "card_uid": "0006543210",
+            "timestamp": "2026-08-24T07:05:00-03:00",
+        },
+    )
+    assert tap_retry.status_code == 200
+    assert tap_retry.json()["registered"] == 0
+    assert tap_retry.json()["duplicates_skipped"] == 1
+    assert tap_retry.json()["results"][0]["result_status"] == "already_processed_event"
+
+    # 6b. Pedro encosta o cartão de novo às 07:12 na mesma aula -> idempotência funcional por aula
+    tap_dup_class = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "event_id": "kiosk-s08-002",
+            "sala_id": "sala-08",
+            "card_uid": "0006543210",
+            "timestamp": "2026-08-24T07:12:00-03:00",
+        },
+    )
+    assert tap_dup_class.status_code == 200
+    assert tap_dup_class.json()["registered"] == 0
+    assert tap_dup_class.json()["duplicates_skipped"] == 1
+    assert tap_dup_class.json()["results"][0]["result_status"] == "already_registered"
+    assert tap_dup_class.json()["siga_queued_count"] == 0
+
+    # 7, 8, 9 e 10 em lote offline recuperado pelo kiosk-sala:
+    # - 08:05 Pedro na 2ª aula (História, >10min após 07:50 -> LATE)
+    # - 08:06 Camila (7º Ano EF) na sala do 6º Ano EF -> CLASS_MISMATCH
+    # - 15:30 Pedro fora da grade -> UNSCHEDULED_SLOT
+    # - 08:10 Cartão novo desconhecido -> UNKNOWN_CARD
+    batch_resp = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "sala_id": "sala-08",
+            "events": [
+                {
+                    "event_id": "kiosk-batch-late",
+                    "card_uid": "0006543210",
+                    "timestamp": "2026-08-24T08:05:00-03:00",
+                    "is_offline_sync": True,
+                },
+                {
+                    "event_id": "kiosk-batch-mismatch",
+                    "card_uid": "0006543211",
+                    "timestamp": "2026-08-24T08:06:00-03:00",
+                    "is_offline_sync": True,
+                },
+                {
+                    "event_id": "kiosk-batch-unscheduled",
+                    "card_uid": "0006543210",
+                    "timestamp": "2026-08-24T15:30:00-03:00",
+                    "is_offline_sync": True,
+                },
+                {
+                    "event_id": "kiosk-batch-unknown",
+                    "card_uid": "FE:DC:BA:99",
+                    "timestamp": "2026-08-24T08:10:00-03:00",
+                    "is_offline_sync": True,
+                },
+            ],
+        },
+    )
+    assert batch_resp.status_code == 200
+    b_data = batch_resp.json()
+    assert b_data["registered"] == 4
+    # Apenas a presença LATE válida de Pedro em História entra na fila do SIGA!
+    assert b_data["siga_queued_count"] == 1
+    statuses_by_id = {r["external_event_id"]: r["attendance_status"] for r in b_data["results"]}
+    assert statuses_by_id == {
+        "kiosk-batch-late": "LATE",
+        "kiosk-batch-mismatch": "CLASS_MISMATCH",
+        "kiosk-batch-unscheduled": "UNSCHEDULED_SLOT",
+        "kiosk-batch-unknown": "UNKNOWN_CARD",
+    }
+
+    unk_cards = (await client.get("/api/v1/students/unknown-cards", headers=admin_headers)).json()
+    assert any(c["card_uid"] == "FEDCBA99" for c in unk_cards)
+
+
+@pytest.mark.asyncio
+async def test_siga_activesoft_worker_httpx_csrf_retry_and_idempotency(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    admin_headers: dict[str, str],
+    classroom_device_headers: dict[str, str],
+):
+    """
+    Valida a Entrega C (Sincronização Assíncrona com SIGA Activesoft via Celery + httpx):
+    1. Extrai token CSRF (`csrfmiddlewaretoken`) na tela de login `/login/` da coordenação.
+    2. Na 1ª tentativa, simula queda HTTP 503 no portal `vps12.activesoft.com.br/1435` ->
+       status vai para `RETRYING` e levanta erro transitório elegível para backoff exponencial.
+    3. Na 2ª tentativa, o portal responde HTTP 200 -> status vai para `SUCCESS` tanto em
+       `SyncSigaLog` quanto em `PresencaAula`, enviando cabeçalho `Idempotency-Key` e `X-CSRFToken`.
+    4. Uma 3ª chamada acidental para o mesmo `siga_log_id` é 100% ignorada (0 chamadas HTTP extras).
+    """
+    await client.post("/api/v1/salas/seed-14", headers=admin_headers)
+    salas = (await client.get("/api/v1/salas", headers=admin_headers)).json()
+    sala_12 = next(s for s in salas if s["codigo"] == "sala-12")
+
+    await client.post(
+        "/api/v1/salas/grades",
+        headers=admin_headers,
+        json={
+            "sala_id": sala_12["id"],
+            "turma": "1º Ano EM",
+            "disciplina": "Física",
+            "dia_semana": 1,  # Terça-feira (2026-08-25)
+            "hora_inicio": "07:00:00",
+            "hora_fim": "07:50:00",
+            "siga_diario_id": "1435-FIS-1EM",
+            "siga_turma_id": "1EM-A",
+        },
+    )
+    await client.post(
+        "/api/v1/students",
+        headers=admin_headers,
+        json={
+            "full_name": "Laura Mendes",
+            "enrollment_code": "CES-SIGA-100",
+            "grade_class": "1º Ano EM",
+            "card_uid": "0008889991",
+        },
+    )
+
+    leitura_resp = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "sala_id": "sala-12",
+            "card_uid": "0008889991",
+            "timestamp": "2026-08-25T07:03:00-03:00",
+        },
+    )
+    assert leitura_resp.status_code == 200
+    assert leitura_resp.json()["siga_queued_count"] == 1
+
+    logs = (await client.get("/api/v1/siga/logs", headers=admin_headers)).json()
+    assert len(logs) == 1
+    log_id = logs[0]["id"]
+
+    live_siga_settings = Settings(
+        SIGA_ENABLED=True,
+        SIGA_DRY_RUN=False,
+        SIGA_BASE_URL="https://vps12.activesoft.com.br/1435",
+        SIGA_LOGIN_PATH="/login/",
+        SIGA_ATTENDANCE_PATH="/api/diario/frequencia/lancar/",
+        SIGA_COORD_USERNAME="coord.sarom",
+        SIGA_COORD_PASSWORD="secret-coord-password",
+        SIGA_MAX_RETRIES=5,
+    )
+
+    attendance_posts: list[httpx.Request] = []
+    should_fail_503 = True
+
+    def _mock_siga_portal(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/login/") and request.method == "GET":
+            html = '<form><input type="hidden" name="csrfmiddlewaretoken" value="csrf-sarom-1435"></form>'
+            return httpx.Response(
+                200,
+                text=html,
+                headers={"Set-Cookie": "csrftoken=csrf-sarom-1435; Path=/"},
+            )
+        if request.url.path.endswith("/login/") and request.method == "POST":
+            body_text = request.content.decode("utf-8")
+            assert "coord.sarom" in body_text
+            assert "csrf-sarom-1435" in body_text
+            return httpx.Response(
+                200,
+                json={"authenticated": True},
+                headers={"Set-Cookie": "sessionid=siga-sess-xyz; Path=/"},
+            )
+        if request.url.path.endswith("/api/diario/frequencia/lancar/"):
+            attendance_posts.append(request)
+            if should_fail_503:
+                return httpx.Response(503, text="Gateway Timeout no SIGA")
+            return httpx.Response(200, json={"ok": True, "diario": "1435-FIS-1EM"})
+        return httpx.Response(404)
+
+    mock_transport = httpx.MockTransport(_mock_siga_portal)
+
+    # Tentativa 1: SIGA retorna 503 -> status RETRYING
+    log_try1 = await process_siga_sync_log(
+        db_session,
+        log_id,
+        settings=live_siga_settings,
+        transport=mock_transport,
+        raise_on_retryable=False,
+    )
+    assert log_try1 is not None
+    assert log_try1.status == SigaSyncStatus.RETRYING
+    assert log_try1.attempts == 1
+    assert log_try1.http_status == 503
+
+    # Tentativa 2: SIGA volta ao ar (HTTP 200) -> status SUCCESS
+    should_fail_503 = False
+    log_try2 = await process_siga_sync_log(
+        db_session,
+        log_id,
+        settings=live_siga_settings,
+        transport=mock_transport,
+        raise_on_retryable=True,
+    )
+    assert log_try2 is not None
+    assert log_try2.status == SigaSyncStatus.SUCCESS
+    assert log_try2.attempts == 2
+    assert log_try2.http_status == 200
+    assert len(attendance_posts) == 2
+    assert attendance_posts[-1].headers.get("Idempotency-Key") == log_try2.idempotency_key
+    assert attendance_posts[-1].headers.get("X-CSRFToken") == "csrf-sarom-1435"
+
+    # Tentativa 3: Reprocessar log já confirmado como SUCCESS -> 0 novas requisições HTTP
+    calls_before = len(attendance_posts)
+    log_try3 = await process_siga_sync_log(
+        db_session,
+        log_id,
+        settings=live_siga_settings,
+        transport=mock_transport,
+    )
+    assert log_try3 is not None and log_try3.status == SigaSyncStatus.SUCCESS
+    assert len(attendance_posts) == calls_before
+
+    presencas = (
+        await client.get("/api/v1/salas/presencas?school_date=2026-08-25", headers=admin_headers)
+    ).json()
+    assert presencas[0]["siga_sync_status"] == "SUCCESS"
+
+
+@pytest.mark.asyncio
+async def test_hikvision_ds_k1t804bef_adapter_and_offline_buffer_ingest(
+    client: httpx.AsyncClient,
+    admin_headers: dict[str, str],
+    device_headers: dict[str, str],
+):
+    """
+    Valida o adaptador `hikvision_isapi` no backend para eventos do terminal
+    Hikvision DS-K1T804BEF (tanto evento único `AccessControllerEvent` quanto
+    lote `AcsEvent.InfoList` drenado do buffer offline de 100k eventos, filtrando
+    eventos de status de porta sem cartão).
+    """
+    await client.post(
+        "/api/v1/students",
+        headers=admin_headers,
+        json={
+            "full_name": "Gabriel Hikvision",
+            "enrollment_code": "CES-HIK-01",
+            "grade_class": "9º Ano EF",
+            "card_uid": "0004445556",
+        },
+    )
+
+    hik_batch_payload = {
+        "AcsEvent": {
+            "searchID": "search-ds-k1t804bef",
+            "responseStatusStrg": "OK",
+            "numOfMatches": 3,
+            "InfoList": [
+                {
+                    "major": 5,
+                    "minor": 21,  # Door open status sem cartão -> deve ser ignorado!
+                    "time": "2026-08-26T07:00:01-03:00",
+                    "serialNo": 9001,
+                },
+                {
+                    "major": 5,
+                    "minor": 1,  # Leitura de cartão EM 125 kHz na Entrada
+                    "cardNo": "0004445556",
+                    "time": "2026-08-26T07:00:00-03:00",
+                    "serialNo": 9000,
+                    "is_offline_sync": True,
+                },
+                {
+                    "major": 5,
+                    "minor": 75,  # Leitura de cartão EM 125 kHz na Saída
+                    "cardNo": "0004445556",
+                    "time": "2026-08-26T11:50:00-03:00",
+                    "serialNo": 9450,
+                    "is_offline_sync": True,
+                },
+            ],
+        }
+    }
+
+    resp = await client.post(
+        "/api/v1/ingest/adapter/hikvision_isapi",
+        headers=device_headers,
+        json=hik_batch_payload,
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["processed"] == 2
+    types = [r["event_type"] for r in data["results"]]
+    assert types == ["ENTRY", "EXIT"]

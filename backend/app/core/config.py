@@ -42,6 +42,22 @@ class Settings(BaseSettings):
     NOTIFICATION_WEBHOOK_SECRET: str = ""
     NOTIFICATION_TIMEOUT_SECONDS: int = 8
 
+    # Dispositivo/token padrão compartilhado ou base para leitores USB HID das 14 salas
+    DEFAULT_CLASSROOM_DEVICE_ID: str = "salas-usb-hid-hub"
+    DEFAULT_CLASSROOM_DEVICE_NAME: str = "Hub Leitores USB 125 kHz (14 Salas)"
+    DEFAULT_CLASSROOM_DEVICE_TOKEN: str = "ces-device-token-salas-usb-01"
+
+    # Integração Assíncrona com Portal SIGA Activesoft (Coordenação)
+    SIGA_ENABLED: bool = False
+    SIGA_DRY_RUN: bool = True
+    SIGA_BASE_URL: str = "https://vps12.activesoft.com.br/1435"
+    SIGA_LOGIN_PATH: str = "/login/"
+    SIGA_ATTENDANCE_PATH: str = "/api/v1/diario/frequencia/lancar/"
+    SIGA_COORD_USERNAME: str = ""
+    SIGA_COORD_PASSWORD: str = ""
+    SIGA_TIMEOUT_SECONDS: int = 15
+    SIGA_MAX_RETRIES: int = 5
+
     @property
     def school_tz(self) -> ZoneInfo:
         return ZoneInfo(self.SCHOOL_TIMEZONE)

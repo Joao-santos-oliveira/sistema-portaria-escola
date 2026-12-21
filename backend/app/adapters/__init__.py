@@ -1,12 +1,14 @@
 from app.adapters.base import BaseDeviceAdapter
 from app.adapters.controlid_adapter import ControlIdStyleAdapter
 from app.adapters.generic_webhook import GenericWebhookAdapter
+from app.adapters.hikvision_adapter import HikvisionIsapiAdapter
 from app.adapters.intelbras_adapter import IntelbrasStyleAdapter
 
 _ADAPTERS: dict[str, BaseDeviceAdapter] = {
     GenericWebhookAdapter.adapter_name: GenericWebhookAdapter(),
     ControlIdStyleAdapter.adapter_name: ControlIdStyleAdapter(),
     IntelbrasStyleAdapter.adapter_name: IntelbrasStyleAdapter(),
+    HikvisionIsapiAdapter.adapter_name: HikvisionIsapiAdapter(),
 }
 
 
