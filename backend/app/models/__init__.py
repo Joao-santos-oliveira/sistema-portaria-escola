@@ -63,6 +63,7 @@ class SigaSyncStatus(str, enum.Enum):
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
     DRY_RUN = "DRY_RUN"
+    FAILED_REVIEW = "FAILED_REVIEW"
     SKIPPED = "SKIPPED"
 
 
@@ -404,3 +405,4 @@ class SyncSigaLog(Base):
     presenca_aula: Mapped["PresencaAula"] = relationship(back_populates="siga_logs")
     student: Mapped["Student"] = relationship()
     grade_horaria: Mapped["GradeHoraria"] = relationship()
+

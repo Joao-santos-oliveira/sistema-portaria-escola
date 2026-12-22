@@ -50,13 +50,17 @@ class Settings(BaseSettings):
     # Integração Assíncrona com Portal SIGA Activesoft (Coordenação)
     SIGA_ENABLED: bool = False
     SIGA_DRY_RUN: bool = True
-    SIGA_BASE_URL: str = "https://vps12.activesoft.com.br/1435"
+    SIGA_BASE_URL: str = "https://siga03.activesoft.com.br/api/v1"
     SIGA_LOGIN_PATH: str = "/login/"
     SIGA_ATTENDANCE_PATH: str = "/api/v1/diario/frequencia/lancar/"
     SIGA_COORD_USERNAME: str = ""
     SIGA_COORD_PASSWORD: str = ""
     SIGA_TIMEOUT_SECONDS: int = 15
     SIGA_MAX_RETRIES: int = 5
+    SIGA_WORKER_CONCURRENCY: int = 1
+    SIGA_REQUEST_INTERVAL_MS: int = 500
+    SIGA_FIXTURES_DIR: str = "docs/siga_fixtures"
+    SIGA_LINKS_FILE: str = "docs/siga_fixtures/academic_links.json"
 
     @property
     def school_tz(self) -> ZoneInfo:

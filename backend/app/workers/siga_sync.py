@@ -10,7 +10,10 @@ from sqlalchemy.orm import selectinload
 from app.core.config import Settings, get_settings
 from app.core.database import build_engine
 from app.models import PresencaAula, SigaSyncStatus, SyncSigaLog
-from app.services.siga_client import SigaActivesoftClient, SigaTransientError
+from app.services.siga_client import SigaTransientError
+from app.services.siga.academic_links import (
+    MissingAcademicLink, attendance_key, load_academic_links,
+)
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -25,7 +28,7 @@ async def process_siga_sync_log(
     raise_on_retryable: bool = False,
 ) -> SyncSigaLog | None:
     """
-    Executa a sincronização idempotente de um registro `SyncSigaLog` com o SIGA Activesoft:
+    Prepara localmente um registro `SyncSigaLog` com o SIGA Activesoft:
     - Se já estiver `SUCCESS`, retorna imediatamente (garantia anti-duplicidade).
     - Atualiza `PresencaAula.siga_sync_status` de forma atômica junto com o log.
     - Se ocorrer falha transitória (rede / 5xx / 429) e `raise_on_retryable=True`,
@@ -52,50 +55,49 @@ async def process_siga_sync_log(
         return log_entry
 
     presenca: PresencaAula = log_entry.presenca_aula
-    client = SigaActivesoftClient(settings=cfg, transport=transport)
-
+    grade = log_entry.grade_horaria
     now = datetime.now(UTC)
-    log_entry.attempts += 1
     log_entry.last_attempt_at = now
-
-    outcome = await client.send_attendance(
-        log=log_entry,
-        presenca=presenca,
-        student=log_entry.student,
-        grade=log_entry.grade_horaria,
-    )
-
-    log_entry.http_status = outcome.http_status
-    log_entry.siga_endpoint = outcome.endpoint
-    log_entry.request_payload = outcome.request_payload
-    log_entry.response_summary = outcome.response_summary
-
-    if outcome.ok:
-        log_entry.error_message = None
-        log_entry.synced_at = now
-        if outcome.is_dry_run:
-            log_entry.status = SigaSyncStatus.DRY_RUN
-            presenca.siga_sync_status = SigaSyncStatus.DRY_RUN
-        else:
-            log_entry.status = SigaSyncStatus.SUCCESS
-            presenca.siga_sync_status = SigaSyncStatus.SUCCESS
+    log_entry.attempts += 1
+    try:
+        links = load_academic_links(cfg.SIGA_LINKS_FILE)
+        turma, disciplina, aluno = links.resolve(
+            grade.turma, grade.disciplina, str(log_entry.student_id)
+        )
+        key = attendance_key(presenca.school_date, turma, disciplina, log_entry.student_id)
+        duplicate = await db.scalar(
+            select(SyncSigaLog.id).where(
+                SyncSigaLog.idempotency_key == key, SyncSigaLog.id != log_entry.id
+            )
+        )
+        if duplicate is not None:
+            log_entry.status = SigaSyncStatus.SKIPPED
+            presenca.siga_sync_status = SigaSyncStatus.SKIPPED
+            log_entry.error_message = "Frequência já representada por outro registro."
+            await db.commit()
+            return log_entry
+        log_entry.idempotency_key = key
+        log_entry.request_payload = {
+            "siga_turma_id": turma,
+            "siga_disciplina_id": disciplina,
+            "siga_aluno_id": aluno,
+            "data_aula": presenca.school_date.isoformat(),
+            "idempotency_key": key,
+        }
+    except (MissingAcademicLink, ValueError, KeyError, OSError):
+        log_entry.status = SigaSyncStatus.FAILED_REVIEW
+        presenca.siga_sync_status = SigaSyncStatus.FAILED_REVIEW
+        log_entry.error_message = "Vínculo acadêmico ausente ou inválido."
         await db.commit()
         return log_entry
 
-    log_entry.error_message = outcome.error_message
-    if outcome.retryable and log_entry.attempts < cfg.SIGA_MAX_RETRIES:
-        log_entry.status = SigaSyncStatus.RETRYING
-        presenca.siga_sync_status = SigaSyncStatus.RETRYING
-        await db.commit()
-        if raise_on_retryable:
-            raise SigaTransientError(outcome.error_message or "Falha transitória SIGA")
-        return log_entry
-
-    log_entry.status = SigaSyncStatus.FAILED
-    presenca.siga_sync_status = SigaSyncStatus.FAILED
+    # Esta etapa prepara somente a frequência local.
+    log_entry.status = SigaSyncStatus.DRY_RUN
+    presenca.siga_sync_status = SigaSyncStatus.DRY_RUN
+    log_entry.error_message = None
+    log_entry.synced_at = now
     await db.commit()
     return log_entry
-
 
 async def _run_sync_siga_log(siga_log_id: int) -> dict:
     local_engine = build_engine()
@@ -134,7 +136,7 @@ async def _run_reconcile_pending_siga_logs() -> int:
             )
             ids = list((await db.execute(stmt)).scalars().all())
             for log_id in ids:
-                await process_siga_sync_log(db, log_id, raise_on_retryable=False)
+                sync_presenca_siga_task.delay(log_id)
                 processed += 1
         return processed
     finally:
@@ -173,3 +175,6 @@ def enqueue_siga_sync_safe(siga_log_id: int) -> None:
             siga_log_id,
             exc,
         )
+
+
+

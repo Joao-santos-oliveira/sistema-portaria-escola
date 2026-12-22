@@ -18,6 +18,15 @@ celery_app.conf.update(
     accept_content=["json"],
     result_serializer="json",
     task_track_started=True,
+    task_routes={
+        "app.workers.siga_sync.sync_presenca_siga_task": {"queue": "siga"},
+        "app.workers.siga_sync.reconcile_pending_siga_logs_task": {"queue": "siga"},
+    },
+    task_annotations={
+        "app.workers.siga_sync.sync_presenca_siga_task": {
+            "rate_limit": f"{max(1, 60000 // max(1, settings.SIGA_REQUEST_INTERVAL_MS))}/m"
+        }
+    },
     beat_schedule={
         "periodic-pull-sync-active-devices": {
             "task": "app.workers.tasks.sync_all_pull_devices_task",
@@ -33,3 +42,4 @@ celery_app.conf.update(
         },
     },
 )
+
