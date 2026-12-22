@@ -386,6 +386,142 @@ def export_events_and_attendance_to_xlsx(
     return out.getvalue()
 
 
+def export_siga_contingency_to_xlsx(
+    siga_logs: Sequence[object],
+    target_date: date | None = None,
+) -> bytes:
+    """
+    Gera planilha de contingência (.xlsx) com todas as presenças de sala que ainda
+    não foram confirmadas no SIGA Activesoft (PENDING, RETRYING, FAILED, DRY_RUN),
+    organizada por Turma, Disciplina e Aluno para lançamento manual ou conferência.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Contingência SIGA"
+    ws.views.sheetView[0].showGridLines = True
+
+    ces_green_fill = PatternFill(start_color="1B6B3A", end_color="1B6B3A", fill_type="solid")
+    sub_banner_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    fail_fill = PatternFill(start_color="FFE4E6", end_color="FFE4E6", fill_type="solid")
+
+    title_font = Font(name="Calibri", size=13, bold=True, color="0F172A")
+    sub_font = Font(name="Calibri", size=9.5, italic=True, color="92400E")
+    header_font = Font(name="Calibri", size=10.5, bold=True, color="FFFFFF")
+    body_font = Font(name="Calibri", size=10, color="1E293B")
+    bold_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+
+    row_border = Border(
+        bottom=Side(style="thin", color="E2E8F0"),
+        left=Side(style="thin", color="F1F5F9"),
+        right=Side(style="thin", color="F1F5F9"),
+    )
+
+    headers = [
+        "Data",
+        "Turma",
+        "Disciplina",
+        "Horário Aula",
+        "Diário SIGA",
+        "Matrícula",
+        "Aluno",
+        "Situação",
+        "Status Fila SIGA",
+        "Tentativas",
+        "Último Erro / Motivo",
+    ]
+    last_col = get_column_letter(len(headers))
+    now_br = datetime.now(UTC).astimezone(get_settings().school_tz).strftime("%d/%m/%Y às %H:%M")
+    date_label = target_date.strftime("%d/%m/%Y") if target_date else "Todas as datas pendentes"
+
+    ws["A1"] = f"Cooperativa Educacional Sarom (CES) — Contingência SIGA Activesoft ({date_label})"
+    ws["A1"].font = title_font
+    ws.merge_cells(f"A1:{last_col}1")
+    ws.row_dimensions[1].height = 24
+
+    ws["A2"] = (
+        f"Presenças salvas localmente aguardando confirmação no SIGA • Emitido em {now_br} • "
+        f"Total: {len(siga_logs)} registro(s)"
+    )
+    ws["A2"].font = sub_font
+    ws["A2"].fill = sub_banner_fill
+    ws.merge_cells(f"A2:{last_col}2")
+    ws.row_dimensions[2].height = 19
+    ws.row_dimensions[3].height = 8
+
+    ws.row_dimensions[4].height = 26
+    for col_idx, h_text in enumerate(headers, start=1):
+        cell = ws.cell(row=4, column=col_idx, value=h_text)
+        cell.fill = ces_green_fill
+        cell.font = header_font
+        cell.alignment = Alignment(
+            horizontal="left" if col_idx in (3, 7, 11) else "center",
+            vertical="center",
+        )
+    ws.freeze_panes = "A5"
+
+    for idx, log in enumerate(siga_logs):
+        row_num = 5 + idx
+        ws.row_dimensions[row_num].height = 21
+        base_fill = zebra_fill if idx % 2 == 1 else white_fill
+        pres = getattr(log, "presenca_aula", None)
+        st = getattr(log, "student", None)
+        gr = getattr(log, "grade_horaria", None)
+
+        horario = (
+            f"{gr.hora_inicio.strftime('%H:%M')}–{gr.hora_fim.strftime('%H:%M')}"
+            if gr
+            else "—"
+        )
+        pres_status = (
+            PRESENCA_STATUS_PT.get(pres.status, pres.status.value) if pres else "Presente"
+        )
+        siga_status = SIGA_STATUS_PT.get(log.status, log.status.value)
+
+        vals = [
+            pres.school_date.strftime("%d/%m/%Y") if pres else "—",
+            gr.turma if gr else "—",
+            gr.disciplina if gr else "—",
+            horario,
+            (gr.siga_diario_id if gr and gr.siga_diario_id else "—"),
+            st.enrollment_code if st else "—",
+            st.full_name if st else "—",
+            pres_status,
+            siga_status,
+            log.attempts,
+            log.error_message or log.response_summary or "Aguardando sincronização",
+        ]
+        for col_idx, val in enumerate(vals, start=1):
+            c = ws.cell(row=row_num, column=col_idx, value=val)
+            c.border = row_border
+            c.fill = fail_fill if (col_idx == 9 and log.status == SigaSyncStatus.FAILED) else base_fill
+            c.font = bold_font if col_idx in (2, 7, 9) else body_font
+            c.alignment = Alignment(
+                horizontal="left" if col_idx in (3, 7, 11) else "center",
+                vertical="center",
+                wrap_text=(col_idx == 11),
+            )
+
+    end_row = max(4, 4 + len(siga_logs))
+    ws.auto_filter.ref = f"A4:{last_col}{end_row}"
+
+    min_widths = {1: 12, 2: 15, 3: 22, 4: 14, 5: 18, 6: 15, 7: 28, 8: 16, 9: 20, 10: 11, 11: 36}
+    for col_idx in range(1, len(headers) + 1):
+        letter = get_column_letter(col_idx)
+        max_len = max(
+            (len(str(ws.cell(row=r, column=col_idx).value or "")) for r in range(4, end_row + 1)),
+            default=10,
+        )
+        ws.column_dimensions[letter].width = min(
+            max(max_len + 4, min_widths.get(col_idx, 14)), 46
+        )
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
 PRESENCA_STATUS_PT = {
     PresencaAulaStatus.PRESENT: "Presente",
     PresencaAulaStatus.LATE: "Atraso Tolerado",
@@ -550,6 +686,142 @@ def export_classroom_attendance_to_xlsx(
     ws.auto_filter.ref = f"A4:{last_col}{end_row}"
 
     min_widths = {1: 12, 2: 14, 3: 15, 4: 15, 5: 28, 6: 26, 7: 22, 8: 15, 9: 19, 10: 21, 11: 19, 12: 34}
+    for col_idx in range(1, len(headers) + 1):
+        letter = get_column_letter(col_idx)
+        max_len = max(
+            (len(str(ws.cell(row=r, column=col_idx).value or "")) for r in range(4, end_row + 1)),
+            default=10,
+        )
+        ws.column_dimensions[letter].width = min(
+            max(max_len + 4, min_widths.get(col_idx, 14)), 46
+        )
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def export_siga_contingency_to_xlsx(
+    siga_logs: Sequence[object],
+    target_date: date | None = None,
+) -> bytes:
+    """
+    Gera planilha de contingência (.xlsx) com todas as presenças de sala que ainda
+    não foram confirmadas no SIGA Activesoft (PENDING, RETRYING, FAILED, DRY_RUN),
+    organizada por Turma, Disciplina e Aluno para lançamento manual ou conferência.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Contingência SIGA"
+    ws.views.sheetView[0].showGridLines = True
+
+    ces_green_fill = PatternFill(start_color="1B6B3A", end_color="1B6B3A", fill_type="solid")
+    sub_banner_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    fail_fill = PatternFill(start_color="FFE4E6", end_color="FFE4E6", fill_type="solid")
+
+    title_font = Font(name="Calibri", size=13, bold=True, color="0F172A")
+    sub_font = Font(name="Calibri", size=9.5, italic=True, color="92400E")
+    header_font = Font(name="Calibri", size=10.5, bold=True, color="FFFFFF")
+    body_font = Font(name="Calibri", size=10, color="1E293B")
+    bold_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+
+    row_border = Border(
+        bottom=Side(style="thin", color="E2E8F0"),
+        left=Side(style="thin", color="F1F5F9"),
+        right=Side(style="thin", color="F1F5F9"),
+    )
+
+    headers = [
+        "Data",
+        "Turma",
+        "Disciplina",
+        "Horário Aula",
+        "Diário SIGA",
+        "Matrícula",
+        "Aluno",
+        "Situação",
+        "Status Fila SIGA",
+        "Tentativas",
+        "Último Erro / Motivo",
+    ]
+    last_col = get_column_letter(len(headers))
+    now_br = datetime.now(UTC).astimezone(get_settings().school_tz).strftime("%d/%m/%Y às %H:%M")
+    date_label = target_date.strftime("%d/%m/%Y") if target_date else "Todas as datas pendentes"
+
+    ws["A1"] = f"Cooperativa Educacional Sarom (CES) — Contingência SIGA Activesoft ({date_label})"
+    ws["A1"].font = title_font
+    ws.merge_cells(f"A1:{last_col}1")
+    ws.row_dimensions[1].height = 24
+
+    ws["A2"] = (
+        f"Presenças salvas localmente aguardando confirmação no SIGA • Emitido em {now_br} • "
+        f"Total: {len(siga_logs)} registro(s)"
+    )
+    ws["A2"].font = sub_font
+    ws["A2"].fill = sub_banner_fill
+    ws.merge_cells(f"A2:{last_col}2")
+    ws.row_dimensions[2].height = 19
+    ws.row_dimensions[3].height = 8
+
+    ws.row_dimensions[4].height = 26
+    for col_idx, h_text in enumerate(headers, start=1):
+        cell = ws.cell(row=4, column=col_idx, value=h_text)
+        cell.fill = ces_green_fill
+        cell.font = header_font
+        cell.alignment = Alignment(
+            horizontal="left" if col_idx in (3, 7, 11) else "center",
+            vertical="center",
+        )
+    ws.freeze_panes = "A5"
+
+    for idx, log in enumerate(siga_logs):
+        row_num = 5 + idx
+        ws.row_dimensions[row_num].height = 21
+        base_fill = zebra_fill if idx % 2 == 1 else white_fill
+        pres = getattr(log, "presenca_aula", None)
+        st = getattr(log, "student", None)
+        gr = getattr(log, "grade_horaria", None)
+
+        horario = (
+            f"{gr.hora_inicio.strftime('%H:%M')}–{gr.hora_fim.strftime('%H:%M')}"
+            if gr
+            else "—"
+        )
+        pres_status = (
+            PRESENCA_STATUS_PT.get(pres.status, pres.status.value) if pres else "Presente"
+        )
+        siga_status = SIGA_STATUS_PT.get(log.status, log.status.value)
+
+        vals = [
+            pres.school_date.strftime("%d/%m/%Y") if pres else "—",
+            gr.turma if gr else "—",
+            gr.disciplina if gr else "—",
+            horario,
+            (gr.siga_diario_id if gr and gr.siga_diario_id else "—"),
+            st.enrollment_code if st else "—",
+            st.full_name if st else "—",
+            pres_status,
+            siga_status,
+            log.attempts,
+            log.error_message or log.response_summary or "Aguardando sincronização",
+        ]
+        for col_idx, val in enumerate(vals, start=1):
+            c = ws.cell(row=row_num, column=col_idx, value=val)
+            c.border = row_border
+            c.fill = fail_fill if (col_idx == 9 and log.status == SigaSyncStatus.FAILED) else base_fill
+            c.font = bold_font if col_idx in (2, 7, 9) else body_font
+            c.alignment = Alignment(
+                horizontal="left" if col_idx in (3, 7, 11) else "center",
+                vertical="center",
+                wrap_text=(col_idx == 11),
+            )
+
+    end_row = max(4, 4 + len(siga_logs))
+    ws.auto_filter.ref = f"A4:{last_col}{end_row}"
+
+    min_widths = {1: 12, 2: 15, 3: 22, 4: 14, 5: 18, 6: 15, 7: 28, 8: 16, 9: 20, 10: 11, 11: 36}
     for col_idx in range(1, len(headers) + 1):
         letter = get_column_letter(col_idx)
         max_len = max(
@@ -748,6 +1020,142 @@ def export_class_frequency_summary_to_xlsx(
         )
         ws.column_dimensions[letter].width = min(
             max(max_len + 4, min_widths.get(col_idx, 14)), 44
+        )
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def export_siga_contingency_to_xlsx(
+    siga_logs: Sequence[object],
+    target_date: date | None = None,
+) -> bytes:
+    """
+    Gera planilha de contingência (.xlsx) com todas as presenças de sala que ainda
+    não foram confirmadas no SIGA Activesoft (PENDING, RETRYING, FAILED, DRY_RUN),
+    organizada por Turma, Disciplina e Aluno para lançamento manual ou conferência.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Contingência SIGA"
+    ws.views.sheetView[0].showGridLines = True
+
+    ces_green_fill = PatternFill(start_color="1B6B3A", end_color="1B6B3A", fill_type="solid")
+    sub_banner_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    fail_fill = PatternFill(start_color="FFE4E6", end_color="FFE4E6", fill_type="solid")
+
+    title_font = Font(name="Calibri", size=13, bold=True, color="0F172A")
+    sub_font = Font(name="Calibri", size=9.5, italic=True, color="92400E")
+    header_font = Font(name="Calibri", size=10.5, bold=True, color="FFFFFF")
+    body_font = Font(name="Calibri", size=10, color="1E293B")
+    bold_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+
+    row_border = Border(
+        bottom=Side(style="thin", color="E2E8F0"),
+        left=Side(style="thin", color="F1F5F9"),
+        right=Side(style="thin", color="F1F5F9"),
+    )
+
+    headers = [
+        "Data",
+        "Turma",
+        "Disciplina",
+        "Horário Aula",
+        "Diário SIGA",
+        "Matrícula",
+        "Aluno",
+        "Situação",
+        "Status Fila SIGA",
+        "Tentativas",
+        "Último Erro / Motivo",
+    ]
+    last_col = get_column_letter(len(headers))
+    now_br = datetime.now(UTC).astimezone(get_settings().school_tz).strftime("%d/%m/%Y às %H:%M")
+    date_label = target_date.strftime("%d/%m/%Y") if target_date else "Todas as datas pendentes"
+
+    ws["A1"] = f"Cooperativa Educacional Sarom (CES) — Contingência SIGA Activesoft ({date_label})"
+    ws["A1"].font = title_font
+    ws.merge_cells(f"A1:{last_col}1")
+    ws.row_dimensions[1].height = 24
+
+    ws["A2"] = (
+        f"Presenças salvas localmente aguardando confirmação no SIGA • Emitido em {now_br} • "
+        f"Total: {len(siga_logs)} registro(s)"
+    )
+    ws["A2"].font = sub_font
+    ws["A2"].fill = sub_banner_fill
+    ws.merge_cells(f"A2:{last_col}2")
+    ws.row_dimensions[2].height = 19
+    ws.row_dimensions[3].height = 8
+
+    ws.row_dimensions[4].height = 26
+    for col_idx, h_text in enumerate(headers, start=1):
+        cell = ws.cell(row=4, column=col_idx, value=h_text)
+        cell.fill = ces_green_fill
+        cell.font = header_font
+        cell.alignment = Alignment(
+            horizontal="left" if col_idx in (3, 7, 11) else "center",
+            vertical="center",
+        )
+    ws.freeze_panes = "A5"
+
+    for idx, log in enumerate(siga_logs):
+        row_num = 5 + idx
+        ws.row_dimensions[row_num].height = 21
+        base_fill = zebra_fill if idx % 2 == 1 else white_fill
+        pres = getattr(log, "presenca_aula", None)
+        st = getattr(log, "student", None)
+        gr = getattr(log, "grade_horaria", None)
+
+        horario = (
+            f"{gr.hora_inicio.strftime('%H:%M')}–{gr.hora_fim.strftime('%H:%M')}"
+            if gr
+            else "—"
+        )
+        pres_status = (
+            PRESENCA_STATUS_PT.get(pres.status, pres.status.value) if pres else "Presente"
+        )
+        siga_status = SIGA_STATUS_PT.get(log.status, log.status.value)
+
+        vals = [
+            pres.school_date.strftime("%d/%m/%Y") if pres else "—",
+            gr.turma if gr else "—",
+            gr.disciplina if gr else "—",
+            horario,
+            (gr.siga_diario_id if gr and gr.siga_diario_id else "—"),
+            st.enrollment_code if st else "—",
+            st.full_name if st else "—",
+            pres_status,
+            siga_status,
+            log.attempts,
+            log.error_message or log.response_summary or "Aguardando sincronização",
+        ]
+        for col_idx, val in enumerate(vals, start=1):
+            c = ws.cell(row=row_num, column=col_idx, value=val)
+            c.border = row_border
+            c.fill = fail_fill if (col_idx == 9 and log.status == SigaSyncStatus.FAILED) else base_fill
+            c.font = bold_font if col_idx in (2, 7, 9) else body_font
+            c.alignment = Alignment(
+                horizontal="left" if col_idx in (3, 7, 11) else "center",
+                vertical="center",
+                wrap_text=(col_idx == 11),
+            )
+
+    end_row = max(4, 4 + len(siga_logs))
+    ws.auto_filter.ref = f"A4:{last_col}{end_row}"
+
+    min_widths = {1: 12, 2: 15, 3: 22, 4: 14, 5: 18, 6: 15, 7: 28, 8: 16, 9: 20, 10: 11, 11: 36}
+    for col_idx in range(1, len(headers) + 1):
+        letter = get_column_letter(col_idx)
+        max_len = max(
+            (len(str(ws.cell(row=r, column=col_idx).value or "")) for r in range(4, end_row + 1)),
+            default=10,
+        )
+        ws.column_dimensions[letter].width = min(
+            max(max_len + 4, min_widths.get(col_idx, 14)), 46
         )
 
     out = io.BytesIO()

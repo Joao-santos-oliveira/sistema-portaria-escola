@@ -50,6 +50,7 @@ from app.services.classroom_engine import (
 from app.services.export_service import (
     export_class_frequency_summary_to_xlsx,
     export_classroom_attendance_to_xlsx,
+    export_siga_contingency_to_xlsx,
 )
 from app.workers.siga_sync import enqueue_siga_sync_safe, process_siga_sync_log
 
@@ -754,3 +755,80 @@ async def export_frequencia_turmas_xlsx(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/siga/export-contingencia.xlsx")
+async def export_siga_contingencia_xlsx(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_admin_user)],
+    target_date: date | None = Query(default=None),
+) -> Response:
+    """
+    Exporta planilha de contingência (.xlsx) com todas as presenças de sala salvas
+    no banco que ainda não foram confirmadas no SIGA Activesoft.
+    """
+    stmt = (
+        select(SyncSigaLog)
+        .options(
+            selectinload(SyncSigaLog.student),
+            selectinload(SyncSigaLog.grade_horaria),
+            selectinload(SyncSigaLog.presenca_aula),
+        )
+        .where(
+            SyncSigaLog.status.in_(
+                [
+                    SigaSyncStatus.PENDING,
+                    SigaSyncStatus.RETRYING,
+                    SigaSyncStatus.FAILED,
+                    SigaSyncStatus.DRY_RUN,
+                ]
+            )
+        )
+        .order_by(SyncSigaLog.created_at.asc(), SyncSigaLog.id.asc())
+    )
+    if target_date is not None:
+        stmt = stmt.join(PresencaAula, SyncSigaLog.presenca_aula_id == PresencaAula.id).where(
+            PresencaAula.school_date == target_date
+        )
+
+    logs = list((await db.execute(stmt)).scalars().all())
+    xlsx_bytes = export_siga_contingency_to_xlsx(logs, target_date=target_date)
+    slug = target_date.isoformat() if target_date else "pendentes"
+    filename = f"contingencia_siga_ces_{slug}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/siga/requeue-failed")
+async def requeue_failed_siga_logs(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_admin_user)],
+) -> dict[str, int]:
+    """
+    Reenfileira em 1 clique todas as presenças com falha (`FAILED` / `RETRYING`)
+    para nova tentativa automática no Celery quando o SIGA Activesoft voltar ao ar.
+    """
+    rows = list(
+        (
+            await db.execute(
+                select(SyncSigaLog).where(
+                    SyncSigaLog.status.in_([SigaSyncStatus.FAILED, SigaSyncStatus.RETRYING])
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for log in rows:
+        log.status = SigaSyncStatus.PENDING
+        log.attempts = 0
+        log.error_message = None
+    await db.commit()
+
+    for log in rows:
+        enqueue_siga_sync_safe(log.id)
+
+    return {"requeued": len(rows)}

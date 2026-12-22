@@ -734,3 +734,18 @@ async def test_sala_vs_diretoria_rbac_and_formatted_xlsx_exports(
     wb_turmas = load_workbook(io.BytesIO(turmas_xlsx.content))
     assert wb_turmas.sheetnames == ["Frequência por Turma"]
     assert wb_turmas["Frequência por Turma"]["A21"].value == "TOTAL DA ESCOLA"
+
+    # Validar Contingência SIGA (.xlsx) e reenfileiramento em 1 clique
+    cont_xlsx = await client.get(
+        "/api/v1/siga/export-contingencia.xlsx?target_date=2026-08-27",
+        headers=admin_headers,
+    )
+    assert cont_xlsx.status_code == 200
+    assert cont_xlsx.content[:2] == b"PK"
+    wb_cont = load_workbook(io.BytesIO(cont_xlsx.content))
+    assert wb_cont.sheetnames == ["Contingência SIGA"]
+    assert wb_cont["Contingência SIGA"]["G5"].value == "Mateus Privacidade"
+
+    req_resp = await client.post("/api/v1/siga/requeue-failed", headers=admin_headers)
+    assert req_resp.status_code == 200
+    assert "requeued" in req_resp.json()
