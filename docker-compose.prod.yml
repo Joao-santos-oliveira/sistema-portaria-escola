@@ -3,7 +3,7 @@
 #
 # Diferenças de segurança em relação ao ambiente local:
 # 1. Lê variáveis reais do arquivo `.env` (com APP_ENV=production e senhas fortes).
-# 2. PostgreSQL, Redis, Backend FastAPI e Portaria-Gateway NÃO expõem portas HTTP públicas abertas no host.
+# 2. PostgreSQL, Redis, Backend FastAPI e Portaria-Gateway NÃO expõem portas HTTP públicas abertas no host (evita bypass de UFW pelo iptables do Docker).
 # 3. Apenas o container `frontend` (Nginx) faz bind local em `127.0.0.1:3000:80` para receber tráfego HTTPS do Caddy
 #    (roteando `/`, `/api/*` e `/hikvision/*` internamente).
 

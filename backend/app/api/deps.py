@@ -30,10 +30,21 @@ async def get_current_user(
     if user is None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Usuário administrativo não encontrado ou inativo.",
+            detail="Usuário não encontrado ou inativo.",
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user
+
+
+async def require_admin_user(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acesso restrito à Diretoria e Coordenação.",
+        )
+    return current_user
 
 
 async def get_authenticated_device(

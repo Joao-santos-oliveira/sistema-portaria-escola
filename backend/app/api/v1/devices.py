@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters import get_device_adapter, list_registered_adapters
-from app.api.deps import get_authenticated_device, get_current_user
+from app.api.deps import get_authenticated_device, require_admin_user
 from app.core.database import get_db
 from app.core.security import hash_device_token
 from app.models import Device, User
@@ -119,7 +119,7 @@ async def device_heartbeat(
 # ==============================================================================
 @router.get("/devices/adapters")
 async def get_available_adapters(
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> list[dict[str, str]]:
     return list_registered_adapters()
 
@@ -127,7 +127,7 @@ async def get_available_adapters(
 @router.get("/devices", response_model=list[DeviceRead])
 async def list_devices(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> list[DeviceRead]:
     res = await db.execute(select(Device).order_by(Device.id.asc()))
     return [serialize_device(d) for d in res.scalars().all()]
@@ -137,7 +137,7 @@ async def list_devices(
 async def create_device(
     payload: DeviceCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> DeviceCreatedWithToken:
     try:
         get_device_adapter(payload.adapter_type)
@@ -180,7 +180,7 @@ async def update_device(
     device_id: int,
     payload: DeviceUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> DeviceRead:
     res = await db.execute(select(Device).where(Device.id == device_id))
     device = res.scalar_one_or_none()
@@ -214,7 +214,7 @@ async def update_device(
 async def rotate_device_token(
     device_id: int,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> DeviceCreatedWithToken:
     res = await db.execute(select(Device).where(Device.id == device_id))
     device = res.scalar_one_or_none()
@@ -233,7 +233,7 @@ async def rotate_device_token(
 async def trigger_manual_device_sync(
     device_id: int,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> dict[str, Any]:
     """
     Ação manual de sincronização no Dashboard da Portaria:

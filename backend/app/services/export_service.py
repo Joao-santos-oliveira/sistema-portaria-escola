@@ -8,8 +8,21 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from app.core.config import get_settings
-from app.core.school_classes import pedagogical_sort_key
-from app.models import AccessEvent, AccessEventType, Student
+from app.core.school_classes import (
+    SCHOOL_STAGE_CATALOG,
+    STANDARD_CLASSES_ORDERED,
+    pedagogical_sort_key,
+)
+from app.models import (
+    AccessEvent,
+    AccessEventType,
+    PresencaAula,
+    PresencaAulaOrigem,
+    PresencaAulaStatus,
+    Sala,
+    SigaSyncStatus,
+    Student,
+)
 
 EVENT_TYPE_PT = {
     AccessEventType.ENTRY: "Entrada",
@@ -366,6 +379,375 @@ def export_events_and_attendance_to_xlsx(
         )
         ws_att.column_dimensions[letter].width = min(
             max(max_len + 4, att_min_widths.get(col_idx, 14)), 44
+        )
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+PRESENCA_STATUS_PT = {
+    PresencaAulaStatus.PRESENT: "Presente",
+    PresencaAulaStatus.LATE: "Atraso Tolerado",
+    PresencaAulaStatus.UNSCHEDULED_SLOT: "Fora da Grade",
+    PresencaAulaStatus.CLASS_MISMATCH: "Turma Divergente",
+    PresencaAulaStatus.UNKNOWN_CARD: "Cartão Não Vinculado",
+    PresencaAulaStatus.IGNORED_INACTIVE: "Aluno Inativo",
+}
+
+PRESENCA_ORIGEM_PT = {
+    PresencaAulaOrigem.USB_HID_SALA: "Leitor USB da Sala",
+    PresencaAulaOrigem.OFFLINE_SYNC: "Recuperação Offline",
+    PresencaAulaOrigem.MANUAL_COORDENACAO: "Lançamento Manual",
+}
+
+SIGA_STATUS_PT = {
+    SigaSyncStatus.SUCCESS: "Sincronizado (SIGA OK)",
+    SigaSyncStatus.DRY_RUN: "Simulado (Dry-Run)",
+    SigaSyncStatus.PENDING: "Na Fila",
+    SigaSyncStatus.RETRYING: "Retentando",
+    SigaSyncStatus.FAILED: "Falha no Envio",
+    SigaSyncStatus.SKIPPED: "Não Aplicável",
+}
+
+
+def export_classroom_attendance_to_xlsx(
+    presencas: Sequence[PresencaAula],
+    target_date: date,
+    turma_filter: str | None = None,
+) -> bytes:
+    """
+    Gera planilha Excel (.xlsx) formatada da Chamada nas Salas de Aula
+    com cabeçalho institucional CES Sarom, painéis congelados, autofiltro,
+    cores semânticas de situação e colunas calibradas.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Chamada das Salas"
+    ws.views.sheetView[0].showGridLines = True
+
+    ces_green_fill = PatternFill(start_color="1B6B3A", end_color="1B6B3A", fill_type="solid")
+    sub_banner_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+
+    status_fills = {
+        PresencaAulaStatus.PRESENT: PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid"),
+        PresencaAulaStatus.LATE: PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid"),
+        PresencaAulaStatus.CLASS_MISMATCH: PatternFill(start_color="FFEDD5", end_color="FFEDD5", fill_type="solid"),
+        PresencaAulaStatus.UNKNOWN_CARD: PatternFill(start_color="FFE4E6", end_color="FFE4E6", fill_type="solid"),
+        PresencaAulaStatus.UNSCHEDULED_SLOT: PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid"),
+        PresencaAulaStatus.IGNORED_INACTIVE: PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid"),
+    }
+
+    title_font = Font(name="Calibri", size=13, bold=True, color="0F172A")
+    sub_font = Font(name="Calibri", size=9.5, italic=True, color="475569")
+    header_font = Font(name="Calibri", size=10.5, bold=True, color="FFFFFF")
+    body_font = Font(name="Calibri", size=10, color="1E293B")
+    bold_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+
+    row_border = Border(
+        bottom=Side(style="thin", color="E2E8F0"),
+        left=Side(style="thin", color="F1F5F9"),
+        right=Side(style="thin", color="F1F5F9"),
+    )
+
+    headers = [
+        "Data",
+        "Horário Leitura",
+        "Turma",
+        "Matrícula",
+        "Aluno",
+        "Sala Física",
+        "Disciplina",
+        "Horário da Aula",
+        "Situação na Aula",
+        "Diário SIGA",
+        "Origem do Registro",
+        "Observação",
+    ]
+    last_col = get_column_letter(len(headers))
+    now_br = datetime.now(UTC).astimezone(get_settings().school_tz).strftime("%d/%m/%Y às %H:%M")
+    date_str = target_date.strftime("%d/%m/%Y")
+    scope_str = f"Turma: {turma_filter}" if turma_filter else "Todas as Turmas (14 Salas)"
+
+    ws["A1"] = f"Cooperativa Educacional Sarom (CES) — Chamada nas Salas de Aula ({date_str})"
+    ws["A1"].font = title_font
+    ws["A1"].alignment = Alignment(vertical="center")
+    ws.merge_cells(f"A1:{last_col}1")
+    ws.row_dimensions[1].height = 24
+
+    ws["A2"] = f"{scope_str} • Emitido em {now_br} • Total de registros: {len(presencas)}"
+    ws["A2"].font = sub_font
+    ws["A2"].fill = sub_banner_fill
+    ws["A2"].alignment = Alignment(vertical="center")
+    ws.merge_cells(f"A2:{last_col}2")
+    ws.row_dimensions[2].height = 19
+    ws.row_dimensions[3].height = 8
+
+    ws.row_dimensions[4].height = 26
+    for col_idx, h_text in enumerate(headers, start=1):
+        cell = ws.cell(row=4, column=col_idx, value=h_text)
+        cell.fill = ces_green_fill
+        cell.font = header_font
+        cell.alignment = Alignment(
+            horizontal="left" if col_idx in (5, 6, 7, 12) else "center",
+            vertical="center",
+        )
+    ws.freeze_panes = "A5"
+
+    sorted_rows = sorted(
+        presencas,
+        key=lambda p: (
+            pedagogical_sort_key(
+                (p.student.grade_class if p.student else None)
+                or (p.grade_horaria.turma if p.grade_horaria else "")
+            ),
+            p.occurred_at,
+        ),
+    )
+
+    for idx, p in enumerate(sorted_rows):
+        row_num = 5 + idx
+        ws.row_dimensions[row_num].height = 21
+        local_occ = _to_local_dt(p.occurred_at)
+        base_fill = zebra_fill if idx % 2 == 1 else white_fill
+        gr = p.grade_horaria
+        horario_aula = (
+            f"{gr.hora_inicio.strftime('%H:%M')}–{gr.hora_fim.strftime('%H:%M')}" if gr else "—"
+        )
+        turma_val = (p.student.grade_class if p.student else None) or (gr.turma if gr else "—")
+
+        vals = [
+            p.school_date.strftime("%d/%m/%Y"),
+            local_occ.strftime("%H:%M:%S"),
+            turma_val,
+            p.student.enrollment_code if p.student else "—",
+            p.student.full_name if p.student else f"Cartão {p.card_uid}",
+            p.sala.nome if p.sala else f"Sala #{p.sala_id}",
+            gr.disciplina if gr else "Fora da grade",
+            horario_aula,
+            PRESENCA_STATUS_PT.get(p.status, p.status.value),
+            SIGA_STATUS_PT.get(p.siga_sync_status, p.siga_sync_status.value),
+            PRESENCA_ORIGEM_PT.get(p.origem, p.origem.value),
+            p.observacao or "",
+        ]
+
+        for col_idx, val in enumerate(vals, start=1):
+            c = ws.cell(row=row_num, column=col_idx, value=val)
+            c.border = row_border
+            c.fill = base_fill
+            c.font = bold_font if col_idx in (3, 5, 9) else body_font
+            c.alignment = Alignment(
+                horizontal="left" if col_idx in (5, 6, 7, 12) else "center",
+                vertical="center",
+                wrap_text=(col_idx == 12),
+            )
+            if col_idx == 9 and p.status in status_fills:
+                c.fill = status_fills[p.status]
+
+    end_row = max(4, 4 + len(sorted_rows))
+    ws.auto_filter.ref = f"A4:{last_col}{end_row}"
+
+    min_widths = {1: 12, 2: 14, 3: 15, 4: 15, 5: 28, 6: 26, 7: 22, 8: 15, 9: 19, 10: 21, 11: 19, 12: 34}
+    for col_idx in range(1, len(headers) + 1):
+        letter = get_column_letter(col_idx)
+        max_len = max(
+            (len(str(ws.cell(row=r, column=col_idx).value or "")) for r in range(4, end_row + 1)),
+            default=10,
+        )
+        ws.column_dimensions[letter].width = min(
+            max(max_len + 4, min_widths.get(col_idx, 14)), 46
+        )
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def export_class_frequency_summary_to_xlsx(
+    presencas: Sequence[PresencaAula],
+    active_students: Sequence[Student],
+    salas: Sequence[Sala],
+    missing_alerts_by_class: dict[str, int],
+    target_date: date,
+) -> bytes:
+    """
+    Gera planilha Excel (.xlsx) formatada do Consolidado de Frequência por Turma
+    (Educação Infantil ao 3º Ano EM), com linha totalizadora da escola e percentuais nativos.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Frequência por Turma"
+    ws.views.sheetView[0].showGridLines = True
+
+    ces_green_fill = PatternFill(start_color="1B6B3A", end_color="1B6B3A", fill_type="solid")
+    sub_banner_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    total_fill = PatternFill(start_color="ECFDF5", end_color="ECFDF5", fill_type="solid")
+    good_fill = PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid")
+    warn_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+
+    title_font = Font(name="Calibri", size=13, bold=True, color="0F172A")
+    sub_font = Font(name="Calibri", size=9.5, italic=True, color="475569")
+    header_font = Font(name="Calibri", size=10.5, bold=True, color="FFFFFF")
+    body_font = Font(name="Calibri", size=10, color="1E293B")
+    bold_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+
+    row_border = Border(
+        bottom=Side(style="thin", color="E2E8F0"),
+        left=Side(style="thin", color="F1F5F9"),
+        right=Side(style="thin", color="F1F5F9"),
+    )
+    total_border = Border(
+        top=Side(style="medium", color="1B6B3A"),
+        bottom=Side(style="double", color="1B6B3A"),
+    )
+
+    headers = [
+        "Segmento",
+        "Turma",
+        "Sala Padrão",
+        "Matriculados",
+        "Presentes em Sala",
+        "Sem Registro em Sala",
+        "Atrasos Tolerados",
+        "Na Escola s/ Leitura na Sala",
+        "Frequência (%)",
+    ]
+    last_col = get_column_letter(len(headers))
+    now_br = datetime.now(UTC).astimezone(get_settings().school_tz).strftime("%d/%m/%Y às %H:%M")
+    date_str = target_date.strftime("%d/%m/%Y")
+
+    ws["A1"] = f"Cooperativa Educacional Sarom (CES) — Frequência Consolidada por Turma ({date_str})"
+    ws["A1"].font = title_font
+    ws["A1"].alignment = Alignment(vertical="center")
+    ws.merge_cells(f"A1:{last_col}1")
+    ws.row_dimensions[1].height = 24
+
+    ws["A2"] = f"Resumo das 16 turmas (Educação Infantil ao Ensino Médio) • Emitido em {now_br}"
+    ws["A2"].font = sub_font
+    ws["A2"].fill = sub_banner_fill
+    ws["A2"].alignment = Alignment(vertical="center")
+    ws.merge_cells(f"A2:{last_col}2")
+    ws.row_dimensions[2].height = 19
+    ws.row_dimensions[3].height = 8
+
+    ws.row_dimensions[4].height = 26
+    for col_idx, h_text in enumerate(headers, start=1):
+        cell = ws.cell(row=4, column=col_idx, value=h_text)
+        cell.fill = ces_green_fill
+        cell.font = header_font
+        cell.alignment = Alignment(
+            horizontal="left" if col_idx in (1, 2, 3) else "center",
+            vertical="center",
+        )
+    ws.freeze_panes = "A5"
+
+    stage_by_class: dict[str, str] = {}
+    for stg in SCHOOL_STAGE_CATALOG:
+        for cls_name in stg["classes"]:  # type: ignore[index]
+            stage_by_class[str(cls_name)] = str(stg["stage_label"])
+
+    sala_by_turma = {s.turma_padrao: s.nome for s in salas if s.turma_padrao}
+
+    tot_enrolled = 0
+    tot_present = 0
+    tot_late = 0
+    tot_missing_room = 0
+
+    for idx, turma in enumerate(STANDARD_CLASSES_ORDERED):
+        row_num = 5 + idx
+        ws.row_dimensions[row_num].height = 21
+        base_fill = zebra_fill if idx % 2 == 1 else white_fill
+
+        enrolled = [s for s in active_students if s.grade_class == turma]
+        valid_ids: set[int] = set()
+        late_cnt = 0
+        for p in presencas:
+            p_turma = (p.student.grade_class if p.student else None) or (
+                p.grade_horaria.turma if p.grade_horaria else None
+            )
+            if p_turma == turma:
+                if p.student_id and p.status in (PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE):
+                    valid_ids.add(p.student_id)
+                if p.status == PresencaAulaStatus.LATE:
+                    late_cnt += 1
+
+        present_cnt = len(valid_ids)
+        absent_cnt = max(0, len(enrolled) - present_cnt)
+        missing_in_room = missing_alerts_by_class.get(turma, 0)
+        rate_ratio = (present_cnt / len(enrolled)) if enrolled else 0.0
+
+        tot_enrolled += len(enrolled)
+        tot_present += present_cnt
+        tot_late += late_cnt
+        tot_missing_room += missing_in_room
+
+        vals = [
+            stage_by_class.get(turma, "Outro"),
+            turma,
+            sala_by_turma.get(turma, "Multiturma"),
+            len(enrolled),
+            present_cnt,
+            absent_cnt,
+            late_cnt,
+            missing_in_room,
+            rate_ratio,
+        ]
+        for col_idx, val in enumerate(vals, start=1):
+            c = ws.cell(row=row_num, column=col_idx, value=val)
+            c.border = row_border
+            c.fill = base_fill
+            c.font = bold_font if col_idx in (2, 5, 9) else body_font
+            c.alignment = Alignment(
+                horizontal="left" if col_idx in (1, 2, 3) else "center",
+                vertical="center",
+            )
+            if col_idx == 9:
+                c.number_format = "0.0%"
+                if enrolled:
+                    c.fill = good_fill if rate_ratio >= 0.75 else warn_fill
+
+    # Linha Totalizadora da Escola
+    total_row = 5 + len(STANDARD_CLASSES_ORDERED)
+    ws.row_dimensions[total_row].height = 24
+    school_ratio = (tot_present / tot_enrolled) if tot_enrolled else 0.0
+    total_vals = [
+        "TOTAL DA ESCOLA",
+        f"{len(STANDARD_CLASSES_ORDERED)} turmas",
+        "—",
+        tot_enrolled,
+        tot_present,
+        max(0, tot_enrolled - tot_present),
+        tot_late,
+        tot_missing_room,
+        school_ratio,
+    ]
+    for col_idx, val in enumerate(total_vals, start=1):
+        c = ws.cell(row=total_row, column=col_idx, value=val)
+        c.fill = total_fill
+        c.font = bold_font
+        c.border = total_border
+        c.alignment = Alignment(
+            horizontal="left" if col_idx in (1, 2, 3) else "center",
+            vertical="center",
+        )
+        if col_idx == 9:
+            c.number_format = "0.0%"
+
+    ws.auto_filter.ref = f"A4:{last_col}{total_row - 1}"
+
+    min_widths = {1: 24, 2: 16, 3: 28, 4: 15, 5: 18, 6: 21, 7: 18, 8: 26, 9: 16}
+    for col_idx in range(1, len(headers) + 1):
+        letter = get_column_letter(col_idx)
+        max_len = max(
+            (len(str(ws.cell(row=r, column=col_idx).value or "")) for r in range(4, total_row + 1)),
+            default=10,
+        )
+        ws.column_dimensions[letter].width = min(
+            max(max_len + 4, min_widths.get(col_idx, 14)), 44
         )
 
     out = io.BytesIO()

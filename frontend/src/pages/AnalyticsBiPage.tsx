@@ -281,37 +281,39 @@ export function AnalyticsBiPage() {
                     : 'Consolidado mês a mês (Janeiro a Dezembro)'}
                 </p>
               </div>
-              <div className="flex items-center gap-4 text-xs text-slate-500">
+              <div className="flex items-center gap-4 text-xs font-medium text-slate-600">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-ces-green" /> Entradas
+                  <span className="h-2.5 w-2.5 rounded-xs bg-ces-green" /> Entradas
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-sky-500" /> Saídas
+                  <span className="h-2.5 w-2.5 rounded-xs bg-sky-500" /> Saídas
                 </span>
               </div>
             </div>
 
             {loading ? (
-              <div className="h-48 flex items-center justify-center text-xs text-slate-400">
+              <div className="h-52 flex items-center justify-center text-xs text-slate-400">
                 Consolidando período...
               </div>
             ) : (
-              <div className="h-48 flex items-end gap-1 sm:gap-2 border-b border-slate-100 pb-2 overflow-x-auto">
+              <div className="h-52 flex items-end gap-2 border-b border-slate-100 pb-2 overflow-x-auto">
                 {(data?.series || []).map((pt) => {
                   const ePct = Math.round((pt.entries / maxSeriesVal) * 100);
                   const xPct = Math.round((pt.exits / maxSeriesVal) * 100);
                   return (
                     <div
                       key={pt.label}
-                      className="flex-1 min-w-[20px] flex flex-col items-center group"
+                      className={`flex-1 ${
+                        granularity === 'monthly' ? 'min-w-[36px]' : 'min-w-[28px]'
+                      } flex flex-col items-center group`}
                       title={`${pt.label}: ${pt.entries} entradas, ${pt.exits} saídas (${pt.attendance_rate}% freq.)`}
                     >
-                      <div className="w-full h-36 flex items-end justify-center gap-0.5">
+                      <div className="w-full h-36 flex items-end justify-center gap-1">
                         <div
                           style={{
                             height: `${pt.entries ? Math.max(ePct, 8) : 2}%`,
                           }}
-                          className={`w-2 rounded-t transition-all ${
+                          className={`w-2.5 rounded-t transition-all ${
                             pt.entries
                               ? 'bg-ces-green group-hover:bg-ces-greenDark'
                               : 'bg-slate-100'
@@ -321,14 +323,14 @@ export function AnalyticsBiPage() {
                           style={{
                             height: `${pt.exits ? Math.max(xPct, 8) : 2}%`,
                           }}
-                          className={`w-2 rounded-t transition-all ${
+                          className={`w-2.5 rounded-t transition-all ${
                             pt.exits
                               ? 'bg-sky-500 group-hover:bg-sky-600'
                               : 'bg-slate-100'
                           }`}
                         />
                       </div>
-                      <span className="mt-2 text-[10px] text-slate-400 whitespace-nowrap">
+                      <span className="mt-2 text-[11px] font-medium text-slate-500 whitespace-nowrap">
                         {pt.label}
                       </span>
                     </div>

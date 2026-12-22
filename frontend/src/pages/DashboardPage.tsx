@@ -27,6 +27,7 @@ import {
 } from '../types';
 import { EventBadge } from '../components/EventBadge';
 import { ObservationModal } from '../components/ObservationModal';
+import { StatusLegendBox } from '../components/StatusLegendBox';
 
 type ActiveTab = 'feed' | 'present' | 'notes';
 
@@ -506,6 +507,9 @@ export function DashboardPage() {
           </p>
         </div>
       </div>
+
+      {/* Legenda dos Status de Movimentação da Portaria */}
+      <StatusLegendBox variant="portaria" />
 
       {/* =================================================================== */}
       {/* 4. ÁREA PRINCIPAL ÚNICA COM CONTROLE SEGMENTADO (SEM POLUIÇÃO)      */}

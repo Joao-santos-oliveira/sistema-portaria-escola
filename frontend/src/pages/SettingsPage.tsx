@@ -11,16 +11,23 @@ import {
   Wifi,
 } from 'lucide-react';
 import { apiRequest, formatDateTimeBR } from '../lib/api';
-import { Device, NotificationLogItem, SystemSettings } from '../types';
+import { Device, NotificationLogItem, SystemSettings, User } from '../types';
 
 export function SettingsPage() {
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
   const [adapters, setAdapters] = useState<{ name: string; description: string }[]>([]);
   const [logs, setLogs] = useState<NotificationLogItem[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
   const [saving, setSaving] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Nova conta de acesso (Diretoria vs Sala de Aula)
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [newUserRole, setNewUserRole] = useState<'admin' | 'sala'>('sala');
 
   // Novo leitor modal
   const [showDeviceModal, setShowDeviceModal] = useState(false);
@@ -32,16 +39,18 @@ export function SettingsPage() {
   const [createdTokenAlert, setCreatedTokenAlert] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
-    const [cfg, devs, adps, notifLogs] = await Promise.all([
+    const [cfg, devs, adps, notifLogs, usersData] = await Promise.all([
       apiRequest<SystemSettings>('/api/v1/settings'),
       apiRequest<Device[]>('/api/v1/devices'),
       apiRequest<{ name: string; description: string }[]>('/api/v1/devices/adapters'),
       apiRequest<NotificationLogItem[]>('/api/v1/settings/notification-logs'),
+      apiRequest<User[]>('/api/v1/auth/users'),
     ]);
     setSettings(cfg);
     setDevices(devs);
     setAdapters(adps);
     setLogs(notifLogs);
+    setUsers(usersData);
   }, []);
 
   useEffect(() => {
@@ -142,15 +151,145 @@ export function SettingsPage() {
     }
   };
 
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await apiRequest<User>('/api/v1/auth/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: newUserEmail.trim(),
+          full_name: newUserName.trim(),
+          password: newUserPassword,
+          role: newUserRole,
+        }),
+      });
+      setNewUserEmail('');
+      setNewUserName('');
+      setNewUserPassword('');
+      setFeedback({ type: 'ok', text: 'Conta de acesso criada com sucesso.' });
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao criar conta.',
+      });
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-2xl font-extrabold text-slate-900">
-          Configurações, Leitores RFID & Canal de Responsáveis
+        <h2 className="text-2xl font-bold text-slate-900">
+          Configurações, Perfis de Acesso & Leitores RFID
         </h2>
         <p className="text-sm text-slate-500">
-          Gerencie adaptadores de hardware 125 kHz, parâmetros anti-ruído (debounce) e o módulo opcional de avisos via Webhook.
+          Gerencie as contas separadas da Diretoria e das Salas de Aula, os leitores 125 kHz e os parâmetros de operação.
         </p>
+      </div>
+
+      {/* Contas de Acesso: Diretoria vs Salas de Aula */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+        <div>
+          <h3 className="text-base font-bold text-slate-900">
+            Perfis de Acesso ao Sistema (Diretoria vs. Salas de Aula)
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Contas com perfil <strong>Sala de Aula</strong> acessam apenas a Chamada da Turma e a Grade Horária (sem acesso a entradas/saídas da portaria, relatórios, responsáveis ou configurações).
+          </p>
+        </div>
+
+        <div className="overflow-x-auto border border-slate-200 rounded-xl">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                <th className="py-2.5 px-4">Nome</th>
+                <th className="py-2.5 px-4">E-mail de Login</th>
+                <th className="py-2.5 px-4">Tipo de Acesso</th>
+                <th className="py-2.5 px-4 text-right">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {users.map((u) => (
+                <tr key={u.id}>
+                  <td className="py-2.5 px-4 font-semibold text-slate-900">{u.full_name}</td>
+                  <td className="py-2.5 px-4 font-mono text-slate-600">{u.email}</td>
+                  <td className="py-2.5 px-4">
+                    <span
+                      className={`inline-flex rounded border px-2 py-0.5 font-semibold ${
+                        u.role === 'admin'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      }`}
+                    >
+                      {u.role === 'admin'
+                        ? 'Diretoria / Portaria (Acesso Total)'
+                        : 'Sala de Aula (Apenas Chamada e Horários)'}
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-4 text-right text-slate-500">
+                    {u.is_active ? 'Ativo' : 'Inativo'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end pt-2">
+          <div className="sm:col-span-3">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Nome</label>
+            <input
+              type="text"
+              required
+              value={newUserName}
+              onChange={(e) => setNewUserName(e.target.value)}
+              placeholder="Ex.: Professores Manhã"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            />
+          </div>
+          <div className="sm:col-span-3">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">E-mail</label>
+            <input
+              type="email"
+              required
+              value={newUserEmail}
+              onChange={(e) => setNewUserEmail(e.target.value)}
+              placeholder="sala01@escola.com"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Senha</label>
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={newUserPassword}
+              onChange={(e) => setNewUserPassword(e.target.value)}
+              placeholder="Mín. 6 caracteres"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Perfil</label>
+            <select
+              value={newUserRole}
+              onChange={(e) => setNewUserRole(e.target.value as 'admin' | 'sala')}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+            >
+              <option value="sala">Sala de Aula (Restrito)</option>
+              <option value="admin">Diretoria (Total)</option>
+            </select>
+          </div>
+          <div className="sm:col-span-2">
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-emerald-700 hover:bg-emerald-800 px-3 py-2 text-xs font-semibold text-white transition-colors"
+            >
+              Criar Conta
+            </button>
+          </div>
+        </form>
       </div>
 
       {feedback && (

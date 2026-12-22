@@ -21,7 +21,11 @@ class Settings(BaseSettings):
 
     DEFAULT_ADMIN_EMAIL: str = "portaria@cooperativaeducacionalsarom.com"
     DEFAULT_ADMIN_PASSWORD: str = "Sarom@2026!"
-    DEFAULT_ADMIN_NAME: str = "Coordenação Portaria CES"
+    DEFAULT_ADMIN_NAME: str = "Diretoria & Coordenação CES"
+
+    DEFAULT_CLASSROOM_USER_EMAIL: str = "salas@cooperativaeducacionalsarom.com"
+    DEFAULT_CLASSROOM_USER_PASSWORD: str = "Salas@2026!"
+    DEFAULT_CLASSROOM_USER_NAME: str = "Acesso Salas de Aula"
 
     DEFAULT_DEVICE_ID: str = "portaria-principal-01"
     DEFAULT_DEVICE_NAME: str = "Totem Portaria Principal"
@@ -70,3 +74,4 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+

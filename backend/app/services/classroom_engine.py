@@ -62,9 +62,20 @@ def _build_classroom_event_id(
 
 
 def build_siga_idempotency_key(
-    school_date: date, grade_horaria_id: int, student_id: int
+    school_date: date,
+    grade_horaria_id: int,
+    student_id: int,
+    *,
+    effective_disciplina: str | None = None,
+    override_id: str | None = None,
 ) -> str:
-    return f"siga:{school_date.isoformat()}:g{grade_horaria_id}:s{student_id}"
+    base = f"siga:{school_date.isoformat()}:g{grade_horaria_id}:s{student_id}"
+    if override_id and override_id.strip():
+        return f"{base}:ov:{override_id.strip()}"
+    if effective_disciplina and effective_disciplina.strip():
+        disc_slug = hashlib.sha256(effective_disciplina.strip().lower().encode("utf-8")).hexdigest()[:8]
+        return f"{base}:d:{disc_slug}"
+    return base
 
 
 def resolve_grade_for_reading(
@@ -371,6 +382,8 @@ async def ingest_classroom_readings(
 
         matched_grade: GradeHoraria | None = None
         att_status: PresencaAulaStatus
+        obs_notes: list[str] = []
+        result_detail: str | None = None
 
         if student is None:
             att_status = PresencaAulaStatus.UNKNOWN_CARD
@@ -384,9 +397,34 @@ async def ingest_classroom_readings(
         elif not student.is_active:
             att_status = PresencaAulaStatus.IGNORED_INACTIVE
         else:
-            matched_grade, att_status = resolve_grade_for_reading(
-                grades_day, student.grade_class, occ_local
+            target_turma = (
+                item.active_turma.strip()
+                if item.active_turma and item.active_turma.strip()
+                else student.grade_class
             )
+            matched_grade, att_status = resolve_grade_for_reading(
+                grades_day, target_turma, occ_local
+            )
+
+            # Validação explícita contra a turma ativa selecionada no terminal da sala
+            if (
+                item.active_turma
+                and item.active_turma.strip()
+                and student.grade_class.strip().lower() != item.active_turma.strip().lower()
+            ):
+                if item.allow_other_classes:
+                    obs_notes.append(
+                        f"Exceção permitida: aluno do {student.grade_class} em aula do {item.active_turma.strip()}"
+                    )
+                    if att_status == PresencaAulaStatus.CLASS_MISMATCH:
+                        att_status = PresencaAulaStatus.PRESENT
+                else:
+                    att_status = PresencaAulaStatus.CLASS_MISMATCH
+                    result_detail = (
+                        f"{student.full_name} não pertence ao {item.active_turma.strip()} "
+                        f"— turma cadastrada: {student.grade_class}"
+                    )
+                    obs_notes.append(result_detail)
 
         # 2. Idempotência funcional por aula/dia: se o aluno já tem presença válida registrada
         #    nessa mesma (grade_horaria_id, school_date), não duplica registro nem chamada SIGA!
@@ -440,6 +478,21 @@ async def ingest_classroom_readings(
             and att_status in (PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE)
         )
 
+        effective_disc = (
+            item.override_disciplina.strip()
+            if item.override_disciplina and item.override_disciplina.strip()
+            else (matched_grade.disciplina if matched_grade else None)
+        )
+        if (
+            item.override_disciplina
+            and item.override_disciplina.strip()
+            and matched_grade
+            and item.override_disciplina.strip() != matched_grade.disciplina
+        ):
+            obs_notes.append(
+                f"Disciplina alterada manualmente para {item.override_disciplina.strip()}"
+            )
+
         presenca = PresencaAula(
             sala_id=sala.id,
             grade_horaria_id=matched_grade.id if matched_grade else None,
@@ -456,6 +509,7 @@ async def ingest_classroom_readings(
             siga_sync_status=(
                 SigaSyncStatus.PENDING if should_queue_siga else SigaSyncStatus.SKIPPED
             ),
+            observacao=" | ".join(obs_notes) if obs_notes else None,
         )
         db.add(presenca)
         await db.flush()
@@ -463,7 +517,13 @@ async def ingest_classroom_readings(
 
         siga_queued_now = False
         if should_queue_siga and student is not None and matched_grade is not None:
-            idem_key = build_siga_idempotency_key(school_dt, matched_grade.id, student.id)
+            idem_key = build_siga_idempotency_key(
+                school_dt,
+                matched_grade.id,
+                student.id,
+                effective_disciplina=effective_disc,
+                override_id=item.override_id,
+            )
             existing_siga = (
                 await db.execute(
                     select(SyncSigaLog).where(SyncSigaLog.idempotency_key == idem_key)
@@ -500,9 +560,10 @@ async def ingest_classroom_readings(
                 student_name=student.full_name if student else None,
                 student_grade_class=student.grade_class if student else None,
                 grade_horaria_id=matched_grade.id if matched_grade else None,
-                disciplina=matched_grade.disciplina if matched_grade else None,
+                disciplina=effective_disc,
                 occurred_at=occ_utc,
                 siga_queued=siga_queued_now,
+                detail=result_detail,
             )
         )
 

@@ -460,3 +460,277 @@ async def test_hikvision_ds_k1t804bef_adapter_and_offline_buffer_ingest(
     assert data["processed"] == 2
     types = [r["event_type"] for r in data["results"]]
     assert types == ["ENTRY", "EXIT"]
+
+
+@pytest.mark.asyncio
+async def test_active_turma_blocking_manual_override_and_siga_idempotency(
+    client: httpx.AsyncClient,
+    admin_headers: dict[str, str],
+    classroom_device_headers: dict[str, str],
+):
+    """
+    Valida os requisitos do módulo Frequência nas Salas:
+    1. Bloqueio explícito de aluno de outra turma (`8º Ano EF` no terminal do `9º Ano EF`):
+       não registra presença nem enfileira no SIGA, retornando mensagem clara.
+    2. Toggle `allow_other_classes=True` permite exceção pontual.
+    3. Troca manual de disciplina (`override_disciplina` + `override_id`) inclui o contexto
+       na chave de idempotência do `SyncSigaLog` sem colidir com a disciplina anterior.
+    """
+    salas = (await client.post("/api/v1/salas/seed-14", headers=admin_headers)).json()
+    sala_11 = next(s for s in salas if s["codigo"] == "sala-11")
+
+    await client.post(
+        "/api/v1/salas/grades",
+        headers=admin_headers,
+        json={
+            "sala_id": sala_11["id"],
+            "turma": "9º Ano EF",
+            "disciplina": "Geografia",
+            "dia_semana": 2,  # Quarta-feira (2026-08-26)
+            "hora_inicio": "07:40:00",
+            "hora_fim": "08:40:00",
+        },
+    )
+
+    await client.post(
+        "/api/v1/students",
+        headers=admin_headers,
+        json={
+            "full_name": "João Pedro",
+            "enrollment_code": "CES-8EF-01",
+            "grade_class": "8º Ano EF",
+            "card_uid": "0001112223",
+        },
+    )
+    await client.post(
+        "/api/v1/students",
+        headers=admin_headers,
+        json={
+            "full_name": "Ana Beatriz",
+            "enrollment_code": "CES-9EF-01",
+            "grade_class": "9º Ano EF",
+            "card_uid": "0001112224",
+        },
+    )
+
+    # 1. João Pedro (8º Ano EF) passa no terminal configurado para 9º Ano EF -> bloqueado!
+    blocked = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "sala_id": "sala-11",
+            "card_uid": "0001112223",
+            "timestamp": "2026-08-26T07:45:00-03:00",
+            "active_turma": "9º Ano EF",
+            "allow_other_classes": False,
+        },
+    )
+    assert blocked.status_code == 200
+    b_res = blocked.json()
+    assert b_res["siga_queued_count"] == 0
+    assert b_res["results"][0]["attendance_status"] == "CLASS_MISMATCH"
+    assert "João Pedro não pertence ao 9º Ano EF — turma cadastrada: 8º Ano EF" in (
+        b_res["results"][0]["detail"] or ""
+    )
+
+    # 2. Com exceção pontual habilitada (`allow_other_classes=True`), registra presença
+    allowed = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "sala_id": "sala-11",
+            "card_uid": "0001112223",
+            "timestamp": "2026-08-26T07:46:00-03:00",
+            "active_turma": "9º Ano EF",
+            "allow_other_classes": True,
+        },
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["results"][0]["attendance_status"] == "PRESENT"
+    assert allowed.json()["siga_queued_count"] == 1
+
+    # 3. Ana Beatriz (9º Ano EF) com override manual de disciplina gera chave SIGA distinta
+    ov_resp = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "sala_id": "sala-11",
+            "card_uid": "0001112224",
+            "timestamp": "2026-08-26T07:47:00-03:00",
+            "active_turma": "9º Ano EF",
+            "override_disciplina": "Redação (Substituição)",
+            "override_id": "sub-20260826-01",
+        },
+    )
+    assert ov_resp.status_code == 200
+    assert ov_resp.json()["results"][0]["disciplina"] == "Redação (Substituição)"
+    assert ov_resp.json()["siga_queued_count"] == 1
+
+    siga_logs = (await client.get("/api/v1/siga/logs", headers=admin_headers)).json()
+    assert any("ov:sub-20260826-01" in lg["idempotency_key"] for lg in siga_logs)
+
+
+@pytest.mark.asyncio
+async def test_sala_vs_diretoria_rbac_and_formatted_xlsx_exports(
+    client: httpx.AsyncClient,
+    admin_headers: dict[str, str],
+    device_headers: dict[str, str],
+    classroom_device_headers: dict[str, str],
+):
+    """
+    Valida os 2 perfis de acesso (Diretoria 'admin' vs Sala de Aula 'sala') e as
+    duas planilhas Excel formatadas (.xlsx) das salas:
+    1. Perfil 'sala' pode consultar salas, grade horária, presenças da aula e lista básica de alunos
+       (sem dados de responsáveis nem observações privadas, e sem ver entradas/saídas da portaria).
+    2. Perfil 'sala' recebe HTTP 403 em rotas da portaria, relatórios, dashboards, ajustes, SIGA,
+       edição de grade e download de planilhas gerenciais.
+    3. Perfil 'admin' baixa as duas planilhas formatadas (.xlsx): Chamada das Salas e Frequência por Turma.
+    """
+    import io
+    from openpyxl import load_workbook
+
+    settings = get_settings()
+
+    # Preparar sala, grade, aluno c/ responsável e leituras na portaria + sala
+    salas = (await client.post("/api/v1/salas/seed-14", headers=admin_headers)).json()
+    sala_08 = next(s for s in salas if s["codigo"] == "sala-08")
+    await client.post(
+        "/api/v1/salas/grades",
+        headers=admin_headers,
+        json={
+            "sala_id": sala_08["id"],
+            "turma": "6º Ano EF",
+            "disciplina": "Matemática",
+            "dia_semana": 3,  # Quinta-feira (2026-08-27)
+            "hora_inicio": "07:00:00",
+            "hora_fim": "07:50:00",
+        },
+    )
+    st = (
+        await client.post(
+            "/api/v1/students",
+            headers=admin_headers,
+            json={
+                "full_name": "Mateus Privacidade",
+                "enrollment_code": "CES-RBAC-01",
+                "grade_class": "6º Ano EF",
+                "card_uid": "0003334445",
+                "notes": "Observação médica restrita à diretoria",
+            },
+        )
+    ).json()
+    await client.post(
+        "/api/v1/students/guardians",
+        headers=admin_headers,
+        json={
+            "student_id": st["id"],
+            "full_name": "Mãe do Mateus",
+            "relationship_type": "Mãe",
+            "phone": "(37) 99999-0000",
+        },
+    )
+
+    # Mateus passa na portaria às 06:50 (ainda sem passar na sala)
+    await client.post(
+        "/api/v1/ingest/events",
+        headers=device_headers,
+        json={
+            "event_id": "rbac-gate-01",
+            "card_uid": "0003334445",
+            "occurred_at": "2026-08-27T06:50:00-03:00",
+        },
+    )
+
+    # Login com perfil restrito de Sala de Aula
+    sala_login = await client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": settings.DEFAULT_CLASSROOM_USER_EMAIL,
+            "password": settings.DEFAULT_CLASSROOM_USER_PASSWORD,
+        },
+    )
+    assert sala_login.status_code == 200
+    assert sala_login.json()["user"]["role"] == "sala"
+    sala_headers = {"Authorization": f"Bearer {sala_login.json()['access_token']}"}
+
+    # 1. Perfil 'sala' PODE ler grade, presenças e lista básica de alunos (sem responsáveis/notas e sem alertas da portaria)
+    assert (await client.get("/api/v1/salas", headers=sala_headers)).status_code == 200
+    assert (await client.get("/api/v1/salas/grades", headers=sala_headers)).status_code == 200
+    assert (
+        await client.get("/api/v1/salas/presencas?school_date=2026-08-27", headers=sala_headers)
+    ).status_code == 200
+
+    resumo_sala = (
+        await client.get("/api/v1/salas/resumo?target_date=2026-08-27", headers=sala_headers)
+    ).json()
+    assert resumo_sala["missing_in_classroom_alerts"] == []
+
+    resumo_admin = (
+        await client.get("/api/v1/salas/resumo?target_date=2026-08-27", headers=admin_headers)
+    ).json()
+    assert len(resumo_admin["missing_in_classroom_alerts"]) == 1
+
+    st_list_sala = (
+        await client.get("/api/v1/students?grade_class=6º Ano EF", headers=sala_headers)
+    ).json()
+    assert len(st_list_sala) == 1
+    assert st_list_sala[0]["guardians"] == []
+    assert st_list_sala[0]["notes"] is None
+
+    # 2. Perfil 'sala' é BLOQUEADO (403) em dados da portaria, relatórios, BI, ajustes, SIGA e edição de grade
+    for forbidden_get in (
+        "/api/v1/dashboard/today",
+        "/api/v1/reports/events",
+        "/api/v1/analytics/period?granularity=weekly",
+        "/api/v1/settings",
+        "/api/v1/siga/logs",
+        "/api/v1/salas/export-chamada.xlsx?target_date=2026-08-27",
+        "/api/v1/salas/export-turmas.xlsx?target_date=2026-08-27",
+    ):
+        r = await client.get(forbidden_get, headers=sala_headers)
+        assert r.status_code == 403, f"Esperado 403 em {forbidden_get}, recebeu {r.status_code}"
+
+    forbidden_post = await client.post(
+        "/api/v1/salas/grades",
+        headers=sala_headers,
+        json={
+            "sala_id": sala_08["id"],
+            "turma": "6º Ano EF",
+            "disciplina": "Tentativa Indevida",
+            "dia_semana": 3,
+            "hora_inicio": "08:00:00",
+            "hora_fim": "08:50:00",
+        },
+    )
+    assert forbidden_post.status_code == 403
+
+    # Registrar leitura na sala e validar as 2 planilhas formatadas (.xlsx) com perfil Diretoria
+    await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "sala_id": "sala-08",
+            "card_uid": "0003334445",
+            "timestamp": "2026-08-27T07:04:00-03:00",
+        },
+    )
+
+    chamada_xlsx = await client.get(
+        "/api/v1/salas/export-chamada.xlsx?target_date=2026-08-27",
+        headers=admin_headers,
+    )
+    assert chamada_xlsx.status_code == 200
+    assert chamada_xlsx.content[:2] == b"PK"
+    wb_chamada = load_workbook(io.BytesIO(chamada_xlsx.content))
+    assert wb_chamada.sheetnames == ["Chamada das Salas"]
+    assert wb_chamada["Chamada das Salas"]["E5"].value == "Mateus Privacidade"
+
+    turmas_xlsx = await client.get(
+        "/api/v1/salas/export-turmas.xlsx?target_date=2026-08-27",
+        headers=admin_headers,
+    )
+    assert turmas_xlsx.status_code == 200
+    assert turmas_xlsx.content[:2] == b"PK"
+    wb_turmas = load_workbook(io.BytesIO(turmas_xlsx.content))
+    assert wb_turmas.sheetnames == ["Frequência por Turma"]
+    assert wb_turmas["Frequência por Turma"]["A21"].value == "TOTAL DA ESCOLA"

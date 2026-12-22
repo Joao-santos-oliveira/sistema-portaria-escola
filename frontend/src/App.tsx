@@ -1,19 +1,33 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { getStoredToken } from './lib/api';
+import { getStoredToken, getStoredUser } from './lib/api';
 import { AppLayout } from './components/AppLayout';
 import { LoginPage } from './pages/LoginPage';
+import { HubPage } from './pages/HubPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { ClassroomsPage } from './pages/ClassroomsPage';
 import { AnalyticsBiPage } from './pages/AnalyticsBiPage';
 import { StudentsPage } from './pages/StudentsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { User } from './types';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const token = getStoredToken();
   if (!token) {
     return <Navigate to="/login" replace />;
+  }
+  return <AppLayout>{children}</AppLayout>;
+}
+
+function AdminRoute({ children }: { children: React.ReactNode }) {
+  const token = getStoredToken();
+  if (!token) {
+    return <Navigate to="/login" replace />;
+  }
+  const user = getStoredUser<User>();
+  if (user?.role === 'sala') {
+    return <Navigate to="/salas" replace />;
   }
   return <AppLayout>{children}</AppLayout>;
 }
@@ -26,49 +40,73 @@ export default function App() {
         <Route
           path="/"
           element={
-            <ProtectedRoute>
+            <AdminRoute>
+              <HubPage />
+            </AdminRoute>
+          }
+        />
+        <Route
+          path="/portaria"
+          element={
+            <AdminRoute>
               <DashboardPage />
-            </ProtectedRoute>
+            </AdminRoute>
           }
         />
         <Route
           path="/salas"
           element={
             <ProtectedRoute>
-              <ClassroomsPage />
+              <ClassroomsPage mode="chamada" />
             </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/salas/grade"
+          element={
+            <ProtectedRoute>
+              <ClassroomsPage mode="grade" />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/salas/direcao"
+          element={
+            <AdminRoute>
+              <ClassroomsPage mode="direcao" />
+            </AdminRoute>
           }
         />
         <Route
           path="/analytics"
           element={
-            <ProtectedRoute>
+            <AdminRoute>
               <AnalyticsBiPage />
-            </ProtectedRoute>
+            </AdminRoute>
           }
         />
         <Route
           path="/alunos"
           element={
-            <ProtectedRoute>
+            <AdminRoute>
               <StudentsPage />
-            </ProtectedRoute>
+            </AdminRoute>
           }
         />
         <Route
           path="/relatorios"
           element={
-            <ProtectedRoute>
+            <AdminRoute>
               <ReportsPage />
-            </ProtectedRoute>
+            </AdminRoute>
           }
         />
         <Route
           path="/configuracoes"
           element={
-            <ProtectedRoute>
+            <AdminRoute>
               <SettingsPage />
-            </ProtectedRoute>
+            </AdminRoute>
           }
         />
         <Route path="*" element={<Navigate to="/" replace />} />

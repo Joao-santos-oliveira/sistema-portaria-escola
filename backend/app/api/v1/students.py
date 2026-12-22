@@ -7,7 +7,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_admin_user
 from app.core.card_utils import normalize_card_uid
 from app.core.database import get_db
 from app.core.school_classes import (
@@ -58,7 +58,7 @@ async def _resolve_unknown_card_entry(
 @router.get("", response_model=list[StudentRead])
 async def list_students(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
     search: str | None = Query(default=None, description="Busca por nome, matrícula ou UID"),
     grade_class: str | None = Query(default=None, description="Filtrar por turma"),
     is_active: bool | None = Query(default=None),
@@ -95,7 +95,14 @@ async def list_students(
     result = await db.execute(stmt)
     rows = list(result.scalars().all())
     rows.sort(key=lambda s: (pedagogical_sort_key(s.grade_class), s.full_name.lower()))
-    return [StudentRead.model_validate(s) for s in rows]
+
+    out = [StudentRead.model_validate(s) for s in rows]
+    if current_user.role != "admin":
+        # Terminais de sala não recebem dados de responsáveis, telefones nem observações privadas
+        for item in out:
+            item.guardians = []
+            item.notes = None
+    return out
 
 
 @router.get("/classes", response_model=list[str])
@@ -120,7 +127,7 @@ async def get_school_class_catalog(
 @router.get("/unknown-cards", response_model=list[UnknownCardReadSchema])
 async def list_recent_unknown_cards(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
     unresolved_only: bool = Query(default=True),
     limit: int = Query(default=20, ge=1, le=100),
 ) -> list[UnknownCardReadSchema]:
@@ -136,7 +143,7 @@ async def list_recent_unknown_cards(
 async def create_student(
     payload: StudentCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> StudentRead:
     enrollment = payload.enrollment_code.strip()
     dup_enr = await db.execute(select(Student).where(Student.enrollment_code == enrollment))
@@ -185,7 +192,7 @@ async def create_student(
 async def get_student(
     student_id: int,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> StudentRead:
     student = await _load_student_with_guardians(db, student_id)
     return StudentRead.model_validate(student)
@@ -196,7 +203,7 @@ async def update_student(
     student_id: int,
     payload: StudentUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> StudentRead:
     student = await _load_student_with_guardians(db, student_id)
 
@@ -265,7 +272,7 @@ async def bind_card_to_student(
     student_id: int,
     payload: BindCardRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> StudentRead:
     student = await _load_student_with_guardians(db, student_id)
     try:
@@ -294,7 +301,7 @@ async def bind_card_to_student(
 async def unbind_card_from_student(
     student_id: int,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> StudentRead:
     student = await _load_student_with_guardians(db, student_id)
     student.card_uid = None
@@ -307,7 +314,7 @@ async def unbind_card_from_student(
 async def import_students_csv(
     file: Annotated[UploadFile, File(...)],
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> CsvImportSummary:
     """
     Importa/atualiza alunos em lote via CSV (delimitador `,` ou `;`).
@@ -431,7 +438,7 @@ async def import_students_csv(
 async def create_guardian(
     payload: GuardianCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> GuardianRead:
     st_count = await db.scalar(
         select(func.count()).select_from(Student).where(Student.id == payload.student_id)
@@ -458,7 +465,7 @@ async def update_guardian(
     guardian_id: int,
     payload: GuardianUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> GuardianRead:
     res = await db.execute(select(Guardian).where(Guardian.id == guardian_id))
     guardian = res.scalar_one_or_none()
@@ -485,7 +492,7 @@ async def update_guardian(
 async def delete_guardian(
     guardian_id: int,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> None:
     res = await db.execute(select(Guardian).where(Guardian.id == guardian_id))
     guardian = res.scalar_one_or_none()

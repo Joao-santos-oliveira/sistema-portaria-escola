@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.adapters.base import CanonicalReadEvent
-from app.api.deps import get_current_user
+from app.api.deps import require_admin_user
 from app.api.v1.devices import serialize_device
 from app.core.config import get_settings
 from app.core.database import get_db
@@ -97,7 +97,7 @@ def serialize_access_event(ev: AccessEvent) -> AccessEventRead:
 @router.get("/dashboard/today", response_model=DashboardSummary)
 async def get_today_dashboard(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
     target_date: date | None = Query(default=None, description="Data escolar (padrão: hoje)"),
 ) -> DashboardSummary:
     settings = get_settings()
@@ -447,7 +447,7 @@ async def get_today_dashboard(
 @router.get("/portaria/quick-lookup", response_model=list[ForgotCardStudentLookup])
 async def quick_lookup_student_without_card(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
     q: str = Query(default="", description="Nome, matrícula ou turma do aluno que esqueceu o cartão"),
     limit: int = Query(default=10, ge=1, le=30),
 ) -> list[ForgotCardStudentLookup]:
@@ -533,7 +533,7 @@ async def apply_operator_action_on_event(
     event_id: int,
     payload: EventOperatorActionRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(require_admin_user)],
 ) -> AccessEventRead:
     """
     Permite em 1 clique no Dashboard:
@@ -629,7 +629,7 @@ def _apply_report_filters(
 @router.get("/reports/events", response_model=PaginatedEventsResponse)
 async def list_report_events(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
     start_date: date | None = Query(default=None),
     end_date: date | None = Query(default=None),
     grade_class: str | None = Query(default=None),
@@ -681,7 +681,7 @@ async def list_report_events(
 @router.get("/reports/export")
 async def export_report_spreadsheet(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
     format: str = Query(default="xlsx", pattern="^(csv|xlsx)$"),
     start_date: date | None = Query(default=None),
     end_date: date | None = Query(default=None),
@@ -742,7 +742,7 @@ async def export_report_spreadsheet(
 @router.get("/reports/eod-dashboard")
 async def download_end_of_day_dashboard(
     db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(require_admin_user)],
     format: str = Query(default="pdf", pattern="^(pdf|xlsx)$"),
     target_date: date | None = Query(default=None),
 ) -> StreamingResponse:
@@ -793,7 +793,7 @@ async def download_end_of_day_dashboard(
 @router.get("/bi/connection-info")
 async def get_powerbi_connection_info(
     request: Request,
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
     days: int = Query(default=30, ge=1, le=365),
 ) -> dict[str, str | int]:
     """
@@ -813,7 +813,7 @@ async def get_powerbi_connection_info(
 @router.get("/bi/powerbi.pbids")
 async def download_powerbi_pbids_connector(
     request: Request,
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
     days: int = Query(default=30, ge=1, le=365),
     public_origin: str | None = Query(default=None),
 ) -> StreamingResponse:
@@ -937,7 +937,7 @@ def _resolve_period_bounds(granularity: str, ref: date) -> tuple[date, date, str
 @router.get("/analytics/period", response_model=PeriodAnalyticsResponse)
 async def get_period_analytics(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
     granularity: str = Query(default="weekly", pattern="^(daily|weekly|monthly|annual)$"),
     reference_date: date | None = Query(default=None),
     grade_class: str | None = Query(default=None),
@@ -1209,7 +1209,7 @@ async def get_period_analytics(
 @router.get("/reports/period-dashboard")
 async def download_period_executive_dashboard(
     db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(require_admin_user)],
     granularity: str = Query(default="weekly", pattern="^(daily|weekly|monthly|annual)$"),
     format: str = Query(default="pdf", pattern="^(pdf|xlsx)$"),
     reference_date: date | None = Query(default=None),
@@ -1269,7 +1269,7 @@ async def download_period_executive_dashboard(
 async def create_manual_access_record(
     payload: ManualAccessRecordRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(require_admin_user)],
 ) -> BatchIngestResponse:
     """
     Registra a entrada ou saída nominal quando o aluno esquece o cartão RFID em casa

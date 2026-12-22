@@ -45,6 +45,19 @@ async def bootstrap_initial_data(db: AsyncSession, seed_demo_students: bool = Tr
             )
         )
 
+    sala_email = settings.DEFAULT_CLASSROOM_USER_EMAIL.strip().lower()
+    sala_user_res = await db.execute(select(User).where(User.email == sala_email))
+    if sala_user_res.scalar_one_or_none() is None:
+        db.add(
+            User(
+                email=sala_email,
+                full_name=settings.DEFAULT_CLASSROOM_USER_NAME,
+                hashed_password=hash_password(settings.DEFAULT_CLASSROOM_USER_PASSWORD),
+                role="sala",
+                is_active=True,
+            )
+        )
+
     dev_res = await db.execute(
         select(Device).where(Device.device_code == settings.DEFAULT_DEVICE_ID)
     )

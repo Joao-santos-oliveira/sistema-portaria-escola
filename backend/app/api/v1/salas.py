@@ -3,11 +3,12 @@ from typing import Annotated
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import get_authenticated_device, get_current_user
+from app.api.deps import get_authenticated_device, get_current_user, require_admin_user
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.school_classes import pedagogical_sort_key
@@ -45,6 +46,10 @@ from app.services.classroom_engine import (
     ingest_classroom_readings,
     seed_default_14_salas,
     seed_demo_classroom_schedules,
+)
+from app.services.export_service import (
+    export_class_frequency_summary_to_xlsx,
+    export_classroom_attendance_to_xlsx,
 )
 from app.workers.siga_sync import enqueue_siga_sync_safe, process_siga_sync_log
 
@@ -113,6 +118,10 @@ async def ingest_sala_leitura(
                     timestamp=ev.timestamp,
                     event_id=ev.event_id,
                     is_offline_sync=ev.is_offline_sync,
+                    active_turma=ev.active_turma,
+                    override_disciplina=ev.override_disciplina,
+                    override_id=ev.override_id,
+                    allow_other_classes=ev.allow_other_classes,
                 )
             )
 
@@ -172,7 +181,7 @@ async def list_salas(
 async def create_sala(
     payload: SalaCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> SalaRead:
     code = payload.codigo.strip().lower()
     dup = (await db.execute(select(Sala).where(Sala.codigo == code))).scalar_one_or_none()
@@ -197,7 +206,7 @@ async def create_sala(
 @router.post("/salas/seed-14", response_model=list[SalaRead])
 async def seed_14_salas_endpoint(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
     include_sample_schedules: bool = Query(default=False),
 ) -> list[SalaRead]:
     cfg = get_settings()
@@ -220,7 +229,7 @@ async def update_sala(
     sala_id: int,
     payload: SalaUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> SalaRead:
     sala = (await db.execute(select(Sala).where(Sala.id == sala_id))).scalar_one_or_none()
     if sala is None:
@@ -286,7 +295,7 @@ async def list_grades_horarias(
 async def create_grade_horaria(
     payload: GradeHorariaCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> GradeHorariaRead:
     sala = (await db.execute(select(Sala).where(Sala.id == payload.sala_id))).scalar_one_or_none()
     if sala is None:
@@ -326,7 +335,7 @@ async def update_grade_horaria(
     grade_id: int,
     payload: GradeHorariaUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> GradeHorariaRead:
     grade = (
         await db.execute(
@@ -374,7 +383,7 @@ async def update_grade_horaria(
 async def delete_grade_horaria(
     grade_id: int,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> None:
     grade = (
         await db.execute(select(GradeHoraria).where(GradeHoraria.id == grade_id))
@@ -391,7 +400,7 @@ async def delete_grade_horaria(
 @router.get("/salas/resumo", response_model=ClassroomSummaryResponse)
 async def get_classroom_daily_summary(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
     target_date: date | None = Query(default=None),
 ) -> ClassroomSummaryResponse:
     cfg = get_settings()
@@ -445,7 +454,11 @@ async def get_classroom_daily_summary(
     )
     siga_falhas = sum(1 for s in siga_rows if s == SigaSyncStatus.FAILED)
 
-    missing_alerts = await find_students_at_gate_but_missing_in_classrooms(db, eff_date)
+    missing_alerts = (
+        await find_students_at_gate_but_missing_in_classrooms(db, eff_date)
+        if current_user.role == "admin"
+        else []
+    )
 
     return ClassroomSummaryResponse(
         school_date=eff_date,
@@ -599,7 +612,7 @@ async def create_manual_classroom_attendance(
 @router.get("/siga/logs", response_model=list[SyncSigaLogRead])
 async def list_siga_sync_logs(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
     status_filter: SigaSyncStatus | None = Query(default=None, alias="status"),
     limit: int = Query(default=60, ge=1, le=300),
 ) -> list[SyncSigaLogRead]:
@@ -647,7 +660,7 @@ async def list_siga_sync_logs(
 async def retry_siga_sync_log(
     log_id: int,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> SyncSigaLogRead:
     log_obj = await process_siga_sync_log(db, log_id, raise_on_retryable=False)
     if log_obj is None:
@@ -658,3 +671,86 @@ async def retry_siga_sync_log(
     if matched is None:
         raise HTTPException(status_code=404, detail="Log não encontrado após atualização.")
     return matched
+
+
+# ==============================================================================
+# 6. Exportação de Planilhas Formatadas (.XLSX) da Direção
+# ==============================================================================
+@router.get("/salas/export-chamada.xlsx")
+async def export_chamada_salas_xlsx(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_admin_user)],
+    target_date: date | None = Query(default=None),
+    turma: str | None = Query(default=None),
+) -> Response:
+    eff_date = target_date or compute_school_date(datetime.now(UTC))
+    stmt = (
+        select(PresencaAula)
+        .options(
+            selectinload(PresencaAula.sala),
+            selectinload(PresencaAula.grade_horaria),
+            selectinload(PresencaAula.student),
+        )
+        .where(PresencaAula.school_date == eff_date)
+    )
+    if turma and turma.strip():
+        stmt = stmt.join(Student, PresencaAula.student_id == Student.id).where(
+            Student.grade_class == turma.strip()
+        )
+    stmt = stmt.order_by(PresencaAula.occurred_at.asc(), PresencaAula.id.asc())
+    rows = list((await db.execute(stmt)).scalars().all())
+
+    xlsx_bytes = export_classroom_attendance_to_xlsx(
+        rows, target_date=eff_date, turma_filter=turma.strip() if turma else None
+    )
+    filename = f"chamada_salas_ces_{eff_date.isoformat()}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/salas/export-turmas.xlsx")
+async def export_frequencia_turmas_xlsx(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_admin_user)],
+    target_date: date | None = Query(default=None),
+) -> Response:
+    eff_date = target_date or compute_school_date(datetime.now(UTC))
+    presencas = list(
+        (
+            await db.execute(
+                select(PresencaAula)
+                .options(
+                    selectinload(PresencaAula.grade_horaria),
+                    selectinload(PresencaAula.student),
+                )
+                .where(PresencaAula.school_date == eff_date)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    active_students = list(
+        (await db.execute(select(Student).where(Student.is_active.is_(True)))).scalars().all()
+    )
+    salas = list((await db.execute(select(Sala))).scalars().all())
+    missing_alerts = await find_students_at_gate_but_missing_in_classrooms(db, eff_date)
+    missing_by_class: dict[str, int] = {}
+    for al in missing_alerts:
+        missing_by_class[al.grade_class] = missing_by_class.get(al.grade_class, 0) + 1
+
+    xlsx_bytes = export_class_frequency_summary_to_xlsx(
+        presencas=presencas,
+        active_students=active_students,
+        salas=salas,
+        missing_alerts_by_class=missing_by_class,
+        target_date=eff_date,
+    )
+    filename = f"frequencia_turmas_ces_{eff_date.isoformat()}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

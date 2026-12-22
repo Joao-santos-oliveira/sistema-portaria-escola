@@ -7,7 +7,7 @@ Tempo por sala: **menos de 2 minutos**. Você precisa de: este pendrive, o núme
 2. Se o PC não tiver Python: instale em python.org (marque **Add Python to PATH**).
 3. Abra a pasta do pendrive, clique com o botão direito em `install_windows.ps1` → **Executar com o PowerShell**.
 4. Digite o **número da sala** e o **token**. Enter no endereço (já vem preenchido).
-5. **Teste:** aproxime um cartão de aluno do leitor. Em até 5 s a leitura aparece no painel em **14 Salas & SIGA → Chamada por Aula**.
+5. **Teste:** aproxime um cartão de aluno do leitor. Em até 5 s a leitura aparece no painel direto em **`https://<SEU-DOMINIO>/salas`** (sem precisar passar pela portaria).
 
 O agente inicia sozinho a cada login do Windows e captura o leitor em segundo plano (não precisa de janela aberta).
 

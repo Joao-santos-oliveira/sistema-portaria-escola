@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import get_current_user
+from app.api.deps import require_admin_user
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import compute_webhook_signature
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/settings", tags=["Configurações & Notificações"]
 @router.get("", response_model=SystemSettingRead)
 async def read_system_settings(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> SystemSettingRead:
     sys_settings = await get_or_create_system_settings(db)
     await db.commit()
@@ -33,7 +33,7 @@ async def read_system_settings(
 async def update_system_settings(
     payload: SystemSettingUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> SystemSettingRead:
     sys_settings = await get_or_create_system_settings(db)
 
@@ -62,7 +62,7 @@ async def update_system_settings(
 @router.post("/test-webhook")
 async def send_test_webhook_ping(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
 ) -> dict[str, Any]:
     settings_cfg = get_settings()
     sys_settings = await get_or_create_system_settings(db)
@@ -109,7 +109,7 @@ async def send_test_webhook_ping(
 @router.get("/notification-logs", response_model=list[NotificationLogRead])
 async def list_notification_logs(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin_user)],
     limit: int = Query(default=40, ge=1, le=200),
 ) -> list[NotificationLogRead]:
     stmt = (

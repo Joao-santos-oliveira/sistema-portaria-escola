@@ -37,6 +37,17 @@ def _to_local_dt(dt: datetime) -> datetime:
     return aware.astimezone(settings.school_tz)
 
 
+def _compact_class_label(grade_class: str) -> str:
+    """Rótulo curto e legível para o eixo X dos gráficos vetoriais (evita sobreposição com 16 turmas)."""
+    s = (grade_class or "").strip()
+    s = s.replace("Maternal ", "Mat. ")
+    s = s.replace("Período", "Per.")
+    s = s.replace(" Ano EF", " EF")
+    s = s.replace(" Ano EM", " EM")
+    s = s.replace(" Ano ", " ")
+    return s
+
+
 # ==============================================================================
 # 1. DASHBOARD EXECUTIVO DE FIM DE DIA EM PDF VETORIAL (A4 PAISAGEM)
 # ==============================================================================
@@ -218,53 +229,76 @@ def generate_eod_executive_pdf(summary: DashboardSummary) -> bytes:
             fillColor=slate_900,
         )
     )
+    # Legenda explícita de séries (Entradas / Saídas)
+    flow_drawing.add(Rect(96 * mm, 52.8 * mm, 2.8 * mm, 2.8 * mm, fillColor=ces_green, strokeColor=None))
+    flow_drawing.add(String(100 * mm, 53 * mm, "Entradas", fontName="Helvetica", fontSize=7, fillColor=slate_600))
+    flow_drawing.add(Rect(116 * mm, 52.8 * mm, 2.8 * mm, 2.8 * mm, fillColor=sky_blue, strokeColor=None))
+    flow_drawing.add(String(120 * mm, 53 * mm, "Saídas", fontName="Helvetica", fontSize=7, fillColor=slate_600))
+
     bc_flow = VerticalBarChart()
     bc_flow.x = 8 * mm
-    bc_flow.y = 8 * mm
+    bc_flow.y = 9 * mm
     bc_flow.width = 128 * mm
-    bc_flow.height = 40 * mm
+    bc_flow.height = 39 * mm
     entries_series = [p.entries for p in flow_points] or [0]
     exits_series = [p.exits for p in flow_points] or [0]
     bc_flow.data = [entries_series, exits_series]
     bc_flow.categoryAxis.categoryNames = [p.hour_label for p in flow_points] or ["07h"]
     bc_flow.categoryAxis.labels.fontName = "Helvetica"
-    bc_flow.categoryAxis.labels.fontSize = 7
+    bc_flow.categoryAxis.labels.fontSize = 6.8
     bc_flow.valueAxis.valueMin = 0
     max_v = max([1, *entries_series, *exits_series])
     bc_flow.valueAxis.valueMax = max_v + max(1, int(max_v * 0.2))
     bc_flow.valueAxis.labels.fontSize = 7
+    bc_flow.valueAxis.visibleGrid = True
+    bc_flow.valueAxis.gridStrokeColor = slate_200
+    bc_flow.valueAxis.gridStrokeWidth = 0.35
     bc_flow.bars[0].fillColor = ces_green
     bc_flow.bars[0].strokeColor = None
     bc_flow.bars[1].fillColor = sky_blue
     bc_flow.bars[1].strokeColor = None
     flow_drawing.add(bc_flow)
 
-    # Gráfico de Presença por Turma (%)
+    # Gráfico de Presença por Turma (%) — Rótulos inclinados e compactos sem sobreposição
     cls_items = summary.class_attendance or []
     cls_drawing = Drawing(122 * mm, 58 * mm)
     cls_drawing.add(
         String(
             0,
             53 * mm,
-            "Taxa de Comparecimento por Turma (%)",
+            "Comparecimento por Turma (%)",
             fontName="Helvetica-Bold",
             fontSize=9.5,
             fillColor=slate_900,
         )
     )
+    cls_drawing.add(Rect(88 * mm, 52.8 * mm, 2.8 * mm, 2.8 * mm, fillColor=ces_amber, strokeColor=None))
+    cls_drawing.add(String(92 * mm, 53 * mm, "Frequência (%)", fontName="Helvetica", fontSize=7, fillColor=slate_600))
+
     bc_cls = VerticalBarChart()
     bc_cls.x = 9 * mm
-    bc_cls.y = 8 * mm
+    bc_cls.y = 14 * mm
     bc_cls.width = 110 * mm
-    bc_cls.height = 40 * mm
+    bc_cls.height = 34 * mm
+    bc_cls.barSpacing = 1.5
+    bc_cls.groupSpacing = 4
     bc_cls.data = [[c.attendance_rate for c in cls_items] or [0]]
-    bc_cls.categoryAxis.categoryNames = [c.grade_class for c in cls_items] or ["Geral"]
+    bc_cls.categoryAxis.categoryNames = (
+        [_compact_class_label(c.grade_class) for c in cls_items] if cls_items else ["Geral"]
+    )
     bc_cls.categoryAxis.labels.fontName = "Helvetica"
-    bc_cls.categoryAxis.labels.fontSize = 7
+    bc_cls.categoryAxis.labels.fontSize = 6.3
+    bc_cls.categoryAxis.labels.angle = 38
+    bc_cls.categoryAxis.labels.boxAnchor = "ne"
+    bc_cls.categoryAxis.labels.dx = -1
+    bc_cls.categoryAxis.labels.dy = -2
     bc_cls.valueAxis.valueMin = 0
     bc_cls.valueAxis.valueMax = 100
     bc_cls.valueAxis.valueStep = 25
     bc_cls.valueAxis.labels.fontSize = 7
+    bc_cls.valueAxis.visibleGrid = True
+    bc_cls.valueAxis.gridStrokeColor = slate_200
+    bc_cls.valueAxis.gridStrokeWidth = 0.35
     bc_cls.bars[0].fillColor = ces_amber
     bc_cls.bars[0].strokeColor = None
     cls_drawing.add(bc_cls)
@@ -802,33 +836,46 @@ def generate_period_executive_pdf(analytics: PeriodAnalyticsResponse) -> bytes:
 
     # Gráficos Vetoriais
     series_pts = analytics.series or []
-    # Limitar rótulos para caber perfeitamente no gráfico mensal (ex.: mostrar até 16 pontos ou todos)
-    flow_drawing = Drawing(140 * mm, 56 * mm)
+    flow_drawing = Drawing(140 * mm, 58 * mm)
     flow_drawing.add(
         String(
             0,
-            51 * mm,
+            53 * mm,
             f"Evolução de Entradas e Saídas ({analytics.period_label})",
             fontName="Helvetica-Bold",
             fontSize=9,
             fillColor=slate_900,
         )
     )
+    flow_drawing.add(Rect(98 * mm, 52.8 * mm, 2.6 * mm, 2.6 * mm, fillColor=ces_green, strokeColor=None))
+    flow_drawing.add(String(101.5 * mm, 53 * mm, "Entradas", fontName="Helvetica", fontSize=6.8, fillColor=slate_600))
+    flow_drawing.add(Rect(117 * mm, 52.8 * mm, 2.6 * mm, 2.6 * mm, fillColor=sky_blue, strokeColor=None))
+    flow_drawing.add(String(120.5 * mm, 53 * mm, "Saídas", fontName="Helvetica", fontSize=6.8, fillColor=slate_600))
+
     bc_series = VerticalBarChart()
     bc_series.x = 8 * mm
-    bc_series.y = 8 * mm
+    dense_series = len(series_pts) > 12
+    bc_series.y = 13 * mm if dense_series else 9 * mm
     bc_series.width = 128 * mm
-    bc_series.height = 38 * mm
+    bc_series.height = 35 * mm if dense_series else 39 * mm
     ent_vals = [p.entries for p in series_pts] or [0]
     ext_vals = [p.exits for p in series_pts] or [0]
     bc_series.data = [ent_vals, ext_vals]
     bc_series.categoryAxis.categoryNames = [p.label for p in series_pts] or ["—"]
     bc_series.categoryAxis.labels.fontName = "Helvetica"
-    bc_series.categoryAxis.labels.fontSize = 6 if len(series_pts) > 15 else 7
+    bc_series.categoryAxis.labels.fontSize = 5.8 if dense_series else 7
+    if dense_series:
+        bc_series.categoryAxis.labels.angle = 38
+        bc_series.categoryAxis.labels.boxAnchor = "ne"
+        bc_series.categoryAxis.labels.dx = -1
+        bc_series.categoryAxis.labels.dy = -2
     bc_series.valueAxis.valueMin = 0
     max_sv = max([1, *ent_vals, *ext_vals])
     bc_series.valueAxis.valueMax = max_sv + max(1, int(max_sv * 0.2))
     bc_series.valueAxis.labels.fontSize = 7
+    bc_series.valueAxis.visibleGrid = True
+    bc_series.valueAxis.gridStrokeColor = slate_200
+    bc_series.valueAxis.gridStrokeWidth = 0.35
     bc_series.bars[0].fillColor = ces_green
     bc_series.bars[0].strokeColor = None
     bc_series.bars[1].fillColor = sky_blue
@@ -836,30 +883,44 @@ def generate_period_executive_pdf(analytics: PeriodAnalyticsResponse) -> bytes:
     flow_drawing.add(bc_series)
 
     cls_items = analytics.class_breakdown or []
-    cls_drawing = Drawing(122 * mm, 56 * mm)
+    cls_drawing = Drawing(122 * mm, 58 * mm)
     cls_drawing.add(
         String(
             0,
-            51 * mm,
-            "Frequência Média por Turma no Período (%)",
+            53 * mm,
+            "Frequência Média por Turma (%)",
             fontName="Helvetica-Bold",
             fontSize=9,
             fillColor=slate_900,
         )
     )
+    cls_drawing.add(Rect(88 * mm, 52.8 * mm, 2.6 * mm, 2.6 * mm, fillColor=ces_amber, strokeColor=None))
+    cls_drawing.add(String(91.5 * mm, 53 * mm, "Média (%)", fontName="Helvetica", fontSize=6.8, fillColor=slate_600))
+
     bc_cls = VerticalBarChart()
     bc_cls.x = 9 * mm
-    bc_cls.y = 8 * mm
+    bc_cls.y = 14 * mm
     bc_cls.width = 110 * mm
-    bc_cls.height = 38 * mm
-    bc_cls.data = [[c.avg_attendance_rate for c in cls_items[:12]] or [0]]
-    bc_cls.categoryAxis.categoryNames = [c.grade_class for c in cls_items[:12]] or ["Geral"]
+    bc_cls.height = 34 * mm
+    bc_cls.barSpacing = 1.5
+    bc_cls.groupSpacing = 4
+    bc_cls.data = [[c.avg_attendance_rate for c in cls_items[:16]] or [0]]
+    bc_cls.categoryAxis.categoryNames = (
+        [_compact_class_label(c.grade_class) for c in cls_items[:16]] if cls_items else ["Geral"]
+    )
     bc_cls.categoryAxis.labels.fontName = "Helvetica"
-    bc_cls.categoryAxis.labels.fontSize = 6.5
+    bc_cls.categoryAxis.labels.fontSize = 6.3
+    bc_cls.categoryAxis.labels.angle = 38
+    bc_cls.categoryAxis.labels.boxAnchor = "ne"
+    bc_cls.categoryAxis.labels.dx = -1
+    bc_cls.categoryAxis.labels.dy = -2
     bc_cls.valueAxis.valueMin = 0
     bc_cls.valueAxis.valueMax = 100
     bc_cls.valueAxis.valueStep = 25
     bc_cls.valueAxis.labels.fontSize = 7
+    bc_cls.valueAxis.visibleGrid = True
+    bc_cls.valueAxis.gridStrokeColor = slate_200
+    bc_cls.valueAxis.gridStrokeWidth = 0.35
     bc_cls.bars[0].fillColor = ces_amber
     bc_cls.bars[0].strokeColor = None
     cls_drawing.add(bc_cls)

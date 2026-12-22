@@ -1,4 +1,4 @@
-﻿<#
+<#
   Instalador do agente RFID 125 kHz da sala de aula — CES Sarom
   Uso: clique com o botão direito > "Executar com o PowerShell"
   Pede apenas o número da sala (01 a 14) e o X-Device-Token.
@@ -43,5 +43,6 @@ Start-ScheduledTask -TaskName "CES-Kiosk-RFID"
 
 Write-Host ""
 Write-Host "Instalado: $SalaId -> $Api" -ForegroundColor Green
-Write-Host "TESTE: aproxime um cartão do leitor. A leitura aparece em '14 Salas & SIGA > Chamada por Aula' no painel."
+Write-Host "Painel da sala (link direto): $Api/salas" -ForegroundColor Cyan
+Write-Host "TESTE: aproxime um cartão do leitor. A leitura aparece em '$Api/salas' (Frequência nas Salas)."
 Write-Host "Log/diagnóstico manual: python `"$InstallDir\kiosk_agent.py`" --sala-id $SalaId --api-url $Api --token <TOKEN> listen-stdin"

@@ -1,5 +1,5 @@
 from datetime import date, datetime, time
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -36,6 +36,21 @@ class UserRead(BaseModel):
     role: str
     is_active: bool
     created_at: datetime
+
+
+class UserCreate(BaseModel):
+    email: EmailStr
+    full_name: str = Field(min_length=2, max_length=255)
+    password: str = Field(min_length=6, max_length=128)
+    role: Literal["admin", "sala"] = "sala"
+    is_active: bool = True
+
+
+class UserUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=255)
+    password: str | None = Field(default=None, min_length=6, max_length=128)
+    role: Literal["admin", "sala"] | None = None
+    is_active: bool | None = None
 
 
 # ==============================================================================
@@ -536,6 +551,10 @@ class SalaReadingInput(BaseModel):
     timestamp: datetime | str | None = None
     event_id: str | None = None
     is_offline_sync: bool = False
+    active_turma: str | None = Field(default=None, max_length=100)
+    override_disciplina: str | None = Field(default=None, max_length=160)
+    override_id: str | None = Field(default=None, max_length=80)
+    allow_other_classes: bool = False
 
 
 class SalaBatchEventItem(BaseModel):
@@ -544,6 +563,10 @@ class SalaBatchEventItem(BaseModel):
     timestamp: datetime | str | None = None
     event_id: str | None = None
     is_offline_sync: bool = False
+    active_turma: str | None = Field(default=None, max_length=100)
+    override_disciplina: str | None = Field(default=None, max_length=160)
+    override_id: str | None = Field(default=None, max_length=80)
+    allow_other_classes: bool = False
 
 
 class SalaBatchReadingInput(BaseModel):
