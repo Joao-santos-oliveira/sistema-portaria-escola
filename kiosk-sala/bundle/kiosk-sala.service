@@ -1,0 +1,15 @@
+[Unit]
+Description=Agente Leitor RFID 125 kHz da Sala de Aula (CES Sarom)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ces-kiosk-sala
+EnvironmentFile=/opt/ces-kiosk-sala/.env
+ExecStart=/bin/sh -c 'exec /usr/bin/python3 /opt/ces-kiosk-sala/kiosk_agent.py --sala-id "$SALA_ID" --api-url "$PORTARIA_API_URL" --token "$CLASSROOM_DEVICE_TOKEN" --buffer-file "/opt/ces-kiosk-sala/.offline_buffer_$SALA_ID.json" listen-evdev --device-path "$USB_HID_EVDEV_PATH"'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

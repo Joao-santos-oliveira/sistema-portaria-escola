@@ -325,6 +325,90 @@ def cmd_listen_evdev(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_listen_winhook(args: argparse.Namespace) -> int:
+    """
+    Captura global no Windows (hook WH_KEYBOARD_LL via ctypes, sem dependências):
+    funciona em segundo plano sem janela em foco. Diferencia o leitor RFID da digitação
+    humana pela rajada: >= 8 teclas com intervalo < 60 ms terminadas em Enter.
+    """
+    if sys.platform != "win32":
+        print("[ERRO] listen-winhook só funciona no Windows (use listen-evdev no Linux).", file=sys.stderr)
+        return 1
+    import ctypes
+    from ctypes import wintypes
+    import queue
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    wh_keyboard_ll, wm_keydown, wm_syskeydown = 13, 0x0100, 0x0104
+    burst_gap = float(os.getenv("HID_BURST_GAP_SECONDS", "0.06"))
+
+    class KBDLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD), ("flags", wintypes.DWORD),
+                    ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    lresult = ctypes.c_ssize_t
+    hookproc = ctypes.WINFUNCTYPE(lresult, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+    user32.SetWindowsHookExW.argtypes = [ctypes.c_int, hookproc, wintypes.HINSTANCE, wintypes.DWORD]
+    user32.SetWindowsHookExW.restype = wintypes.HHOOK
+    user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+    user32.CallNextHookEx.restype = lresult
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+    scans: "queue.Queue[str]" = queue.Queue()
+    chars: list[str] = []
+    last_ts = [0.0]
+
+    def _proc(n_code: int, w_param: int, l_param: int) -> int:
+        if n_code == 0 and w_param in (wm_keydown, wm_syskeydown):
+            vk = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents.vkCode
+            now = time.monotonic()
+            if now - last_ts[0] > burst_gap:
+                chars.clear()
+            last_ts[0] = now
+            if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x46:
+                chars.append(chr(vk))
+            elif 0x60 <= vk <= 0x69:
+                chars.append(chr(vk - 0x30))
+            elif vk == 0x0D:
+                code = "".join(chars)
+                chars.clear()
+                if len(code) >= 8:
+                    scans.put(code)
+        return user32.CallNextHookEx(None, n_code, w_param, l_param)
+
+    callback = hookproc(_proc)
+    hook = user32.SetWindowsHookExW(wh_keyboard_ll, callback, kernel32.GetModuleHandleW(None), 0)
+    if not hook:
+        print(f"[ERRO] SetWindowsHookExW falhou ({ctypes.get_last_error()}).", file=sys.stderr)
+        return 1
+
+    buf = AtomicClassroomBuffer(Path(args.buffer_file))
+    stop_ev = threading.Event()
+    start_background_flusher(stop_ev, buf, args.api_url, args.token, args.device_code, args.sala_id)
+
+    def _consumer() -> None:
+        while not stop_ev.is_set():
+            try:
+                code = scans.get(timeout=1)
+            except queue.Empty:
+                continue
+            handle_card_scan(code, sala_id=args.sala_id, api_url=args.api_url, token=args.token,
+                             device_code=args.device_code, buffer=buf)
+
+    threading.Thread(target=_consumer, daemon=True, name="kiosk-winhook-consumer").start()
+    print(f"[KIOSK WINHOOK {args.sala_id}] Capturando leitor USB HID em segundo plano...", flush=True)
+    msg = wintypes.MSG()
+    try:
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+    finally:
+        stop_ev.set()
+        user32.UnhookWindowsHookEx(hook)
+    return 0
+
+
 def cmd_tap(args: argparse.Namespace) -> int:
     buf = AtomicClassroomBuffer(Path(args.buffer_file))
     if args.timestamp:
@@ -409,6 +493,9 @@ def build_parser() -> argparse.ArgumentParser:
     s_ev = sub.add_parser("listen-evdev", help="Escuta direta /dev/input no Linux sem foco")
     s_ev.add_argument("--device-path", required=True, help="Ex: /dev/input/by-id/usb-rfid-event-kbd")
     s_ev.set_defaults(func=cmd_listen_evdev)
+
+    s_wh = sub.add_parser("listen-winhook", help="Captura global em segundo plano no Windows")
+    s_wh.set_defaults(func=cmd_listen_winhook)
 
     s_tap = sub.add_parser("tap", help="Simula leitura de cartão em uma sala")
     s_tap.add_argument("--card", required=True)

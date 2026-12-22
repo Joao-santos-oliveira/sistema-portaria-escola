@@ -33,6 +33,7 @@ yarn-error.log*
 simulator/.offline_buffer.json
 kiosk-sala/.offline_buffer*.json
 kiosk-sala/.env
+scripts/.sim_buffers/
 portaria-gateway/.env
 portaria-gateway/*_buffer.json
 portaria-gateway/*_checkpoint.json
