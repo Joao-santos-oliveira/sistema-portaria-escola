@@ -762,10 +762,11 @@ async def export_siga_contingencia_xlsx(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_admin_user)],
     target_date: date | None = Query(default=None),
+    turma: str | None = Query(default=None),
 ) -> Response:
     """
     Exporta planilha de contingência (.xlsx) com todas as presenças de sala salvas
-    no banco que ainda não foram confirmadas no SIGA Activesoft.
+    no banco que ainda não foram confirmadas no SIGA Activesoft, filtrável por dia e turma.
     """
     stmt = (
         select(SyncSigaLog)
@@ -790,9 +791,17 @@ async def export_siga_contingencia_xlsx(
         stmt = stmt.join(PresencaAula, SyncSigaLog.presenca_aula_id == PresencaAula.id).where(
             PresencaAula.school_date == target_date
         )
+    if turma and turma.strip():
+        stmt = stmt.join(GradeHoraria, SyncSigaLog.grade_horaria_id == GradeHoraria.id).where(
+            GradeHoraria.turma == turma.strip()
+        )
 
     logs = list((await db.execute(stmt)).scalars().all())
-    xlsx_bytes = export_siga_contingency_to_xlsx(logs, target_date=target_date)
+    xlsx_bytes = export_siga_contingency_to_xlsx(
+        logs,
+        target_date=target_date,
+        turma_filter=turma.strip() if turma and turma.strip() else None,
+    )
     slug = target_date.isoformat() if target_date else "pendentes"
     filename = f"contingencia_siga_ces_{slug}.xlsx"
     return Response(
@@ -806,22 +815,26 @@ async def export_siga_contingencia_xlsx(
 async def requeue_failed_siga_logs(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_admin_user)],
+    target_date: date | None = Query(default=None),
+    turma: str | None = Query(default=None),
 ) -> dict[str, int]:
     """
-    Reenfileira em 1 clique todas as presenças com falha (`FAILED` / `RETRYING`)
-    para nova tentativa automática no Celery quando o SIGA Activesoft voltar ao ar.
+    Reenfileira em 1 clique as presenças com falha (`FAILED` / `RETRYING`)
+    para nova tentativa automática no Celery (opcionalmente filtrado por dia e turma).
     """
-    rows = list(
-        (
-            await db.execute(
-                select(SyncSigaLog).where(
-                    SyncSigaLog.status.in_([SigaSyncStatus.FAILED, SigaSyncStatus.RETRYING])
-                )
-            )
-        )
-        .scalars()
-        .all()
+    stmt = select(SyncSigaLog).where(
+        SyncSigaLog.status.in_([SigaSyncStatus.FAILED, SigaSyncStatus.RETRYING])
     )
+    if target_date is not None:
+        stmt = stmt.join(PresencaAula, SyncSigaLog.presenca_aula_id == PresencaAula.id).where(
+            PresencaAula.school_date == target_date
+        )
+    if turma and turma.strip():
+        stmt = stmt.join(GradeHoraria, SyncSigaLog.grade_horaria_id == GradeHoraria.id).where(
+            GradeHoraria.turma == turma.strip()
+        )
+
+    rows = list((await db.execute(stmt)).scalars().all())
     for log in rows:
         log.status = SigaSyncStatus.PENDING
         log.attempts = 0

@@ -286,6 +286,10 @@ export function ClassroomsPage({
 
   // Estado da tela Controle da Direção (/salas/direcao)
   const [direcaoTab, setDirecaoTab] = useState<DirecaoTabKey>('turmas');
+  const [direcaoDate, setDirecaoDate] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [direcaoTurma, setDirecaoTurma] = useState<string>('');
   const [sigaStatusFilter, setSigaStatusFilter] = useState<string>('');
   const [retryingLogId, setRetryingLogId] = useState<number | null>(null);
   const [batchRetrying, setBatchRetrying] = useState<boolean>(false);
@@ -671,13 +675,18 @@ export function ClassroomsPage({
   const handleBatchRetrySiga = async () => {
     setBatchRetrying(true);
     try {
-      const res = await apiRequest<{ requeued: number }>('/api/v1/siga/requeue-failed', {
-        method: 'POST',
-      });
+      const params = new URLSearchParams();
+      if (direcaoDate) params.set('target_date', direcaoDate);
+      if (direcaoTurma) params.set('turma', direcaoTurma);
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const res = await apiRequest<{ requeued: number }>(
+        `/api/v1/siga/requeue-failed${qs}`,
+        { method: 'POST' }
+      );
       notify(
         res.requeued > 0
           ? `${res.requeued} presença(s) reenfileirada(s) para envio ao SIGA.`
-          : 'Não há presenças com falha na fila do SIGA.'
+          : 'Não há presenças com falha para o filtro selecionado.'
       );
       await loadAll();
     } catch (err) {
@@ -1652,16 +1661,40 @@ export function ClassroomsPage({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              <input
+                type="date"
+                value={direcaoDate}
+                onChange={(e) => setDirecaoDate(e.target.value)}
+                title="Filtrar dia para contingência e reenvio SIGA"
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+              />
+
+              <CustomSelect
+                className="w-48"
+                value={direcaoTurma}
+                onChange={setDirecaoTurma}
+                searchable
+                searchPlaceholder="Filtrar turma..."
+                options={[
+                  { value: '', label: 'Todas as turmas' },
+                  ...turmaOptions,
+                ]}
+              />
+
               <button
                 type="button"
                 disabled={downloadingReport === 'contingencia-xlsx'}
-                onClick={() =>
+                onClick={() => {
+                  const params = new URLSearchParams();
+                  if (direcaoDate) params.set('target_date', direcaoDate);
+                  if (direcaoTurma) params.set('turma', direcaoTurma);
+                  const qs = params.toString() ? `?${params.toString()}` : '';
                   handleDownloadServerReport(
                     'contingencia-xlsx',
-                    '/api/v1/siga/export-contingencia.xlsx',
-                    'contingencia_siga_ces.xlsx'
-                  )
-                }
+                    `/api/v1/siga/export-contingencia.xlsx${qs}`,
+                    `contingencia_siga_${direcaoTurma || 'todas'}_${direcaoDate || 'pendentes'}.xlsx`
+                  );
+                }}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />

@@ -735,9 +735,9 @@ async def test_sala_vs_diretoria_rbac_and_formatted_xlsx_exports(
     assert wb_turmas.sheetnames == ["Frequência por Turma"]
     assert wb_turmas["Frequência por Turma"]["A21"].value == "TOTAL DA ESCOLA"
 
-    # Validar Contingência SIGA (.xlsx) e reenfileiramento em 1 clique
+    # Validar Contingência SIGA (.xlsx) filtrada por dia e turma + reenfileiramento
     cont_xlsx = await client.get(
-        "/api/v1/siga/export-contingencia.xlsx?target_date=2026-08-27",
+        "/api/v1/siga/export-contingencia.xlsx?target_date=2026-08-27&turma=6º%20Ano%20EF",
         headers=admin_headers,
     )
     assert cont_xlsx.status_code == 200
@@ -746,6 +746,9 @@ async def test_sala_vs_diretoria_rbac_and_formatted_xlsx_exports(
     assert wb_cont.sheetnames == ["Contingência SIGA"]
     assert wb_cont["Contingência SIGA"]["G5"].value == "Mateus Privacidade"
 
-    req_resp = await client.post("/api/v1/siga/requeue-failed", headers=admin_headers)
+    req_resp = await client.post(
+        "/api/v1/siga/requeue-failed?target_date=2026-08-27&turma=6º%20Ano%20EF",
+        headers=admin_headers,
+    )
     assert req_resp.status_code == 200
     assert "requeued" in req_resp.json()

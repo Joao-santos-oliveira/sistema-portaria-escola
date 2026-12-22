@@ -389,6 +389,7 @@ def export_events_and_attendance_to_xlsx(
 def export_siga_contingency_to_xlsx(
     siga_logs: Sequence[object],
     target_date: date | None = None,
+    turma_filter: str | None = None,
 ) -> bytes:
     """
     Gera planilha de contingência (.xlsx) com todas as presenças de sala que ainda
@@ -434,6 +435,7 @@ def export_siga_contingency_to_xlsx(
     last_col = get_column_letter(len(headers))
     now_br = datetime.now(UTC).astimezone(get_settings().school_tz).strftime("%d/%m/%Y às %H:%M")
     date_label = target_date.strftime("%d/%m/%Y") if target_date else "Todas as datas pendentes"
+    turma_label = f"Turma: {turma_filter}" if turma_filter else "Todas as turmas"
 
     ws["A1"] = f"Cooperativa Educacional Sarom (CES) — Contingência SIGA Activesoft ({date_label})"
     ws["A1"].font = title_font
@@ -441,8 +443,8 @@ def export_siga_contingency_to_xlsx(
     ws.row_dimensions[1].height = 24
 
     ws["A2"] = (
-        f"Presenças salvas localmente aguardando confirmação no SIGA • Emitido em {now_br} • "
-        f"Total: {len(siga_logs)} registro(s)"
+        f"{turma_label} • Presenças salvas localmente aguardando confirmação no SIGA • "
+        f"Emitido em {now_br} • Total: {len(siga_logs)} registro(s)"
     )
     ws["A2"].font = sub_font
     ws["A2"].fill = sub_banner_fill
@@ -704,6 +706,7 @@ def export_classroom_attendance_to_xlsx(
 def export_siga_contingency_to_xlsx(
     siga_logs: Sequence[object],
     target_date: date | None = None,
+    turma_filter: str | None = None,
 ) -> bytes:
     """
     Gera planilha de contingência (.xlsx) com todas as presenças de sala que ainda
@@ -749,6 +752,7 @@ def export_siga_contingency_to_xlsx(
     last_col = get_column_letter(len(headers))
     now_br = datetime.now(UTC).astimezone(get_settings().school_tz).strftime("%d/%m/%Y às %H:%M")
     date_label = target_date.strftime("%d/%m/%Y") if target_date else "Todas as datas pendentes"
+    turma_label = f"Turma: {turma_filter}" if turma_filter else "Todas as turmas"
 
     ws["A1"] = f"Cooperativa Educacional Sarom (CES) — Contingência SIGA Activesoft ({date_label})"
     ws["A1"].font = title_font
@@ -756,8 +760,8 @@ def export_siga_contingency_to_xlsx(
     ws.row_dimensions[1].height = 24
 
     ws["A2"] = (
-        f"Presenças salvas localmente aguardando confirmação no SIGA • Emitido em {now_br} • "
-        f"Total: {len(siga_logs)} registro(s)"
+        f"{turma_label} • Presenças salvas localmente aguardando confirmação no SIGA • "
+        f"Emitido em {now_br} • Total: {len(siga_logs)} registro(s)"
     )
     ws["A2"].font = sub_font
     ws["A2"].fill = sub_banner_fill
@@ -1030,6 +1034,7 @@ def export_class_frequency_summary_to_xlsx(
 def export_siga_contingency_to_xlsx(
     siga_logs: Sequence[object],
     target_date: date | None = None,
+    turma_filter: str | None = None,
 ) -> bytes:
     """
     Gera planilha de contingência (.xlsx) com todas as presenças de sala que ainda
@@ -1075,6 +1080,7 @@ def export_siga_contingency_to_xlsx(
     last_col = get_column_letter(len(headers))
     now_br = datetime.now(UTC).astimezone(get_settings().school_tz).strftime("%d/%m/%Y às %H:%M")
     date_label = target_date.strftime("%d/%m/%Y") if target_date else "Todas as datas pendentes"
+    turma_label = f"Turma: {turma_filter}" if turma_filter else "Todas as turmas"
 
     ws["A1"] = f"Cooperativa Educacional Sarom (CES) — Contingência SIGA Activesoft ({date_label})"
     ws["A1"].font = title_font
@@ -1082,8 +1088,8 @@ def export_siga_contingency_to_xlsx(
     ws.row_dimensions[1].height = 24
 
     ws["A2"] = (
-        f"Presenças salvas localmente aguardando confirmação no SIGA • Emitido em {now_br} • "
-        f"Total: {len(siga_logs)} registro(s)"
+        f"{turma_label} • Presenças salvas localmente aguardando confirmação no SIGA • "
+        f"Emitido em {now_br} • Total: {len(siga_logs)} registro(s)"
     )
     ws["A2"].font = sub_font
     ws["A2"].fill = sub_banner_fill
