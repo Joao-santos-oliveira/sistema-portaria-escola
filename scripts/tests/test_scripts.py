@@ -5,9 +5,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, str(ROOT / "kiosk-sala"))
 
-import build_sala_bundle  # noqa: E402
 from seed_and_validate import (  # noqa: E402
     build_desired_grades,
     generate_synthetic_students,
@@ -49,7 +47,7 @@ def test_synthetic_generator_and_full_timetable():
     assert len(students) == 260
     assert len({s["matricula"] for s in students}) == 260
     assert len({s["cartao"] for s in students}) == 260
-    assert len(build_desired_grades(15)) == (14 + 2) * 5 * 5
+    assert len(build_desired_grades(15)) == (14 * 5 * 6) + (2 * 5 * 5)
 
 
 def test_day_plan_expected_counts():
@@ -65,12 +63,3 @@ def test_day_plan_expected_counts():
     assert exp["atrasos_late"] == 15
     assert exp["alertas_portaria_x_sala"] == 5
     assert exp["class_mismatch"] == 3
-
-
-def test_build_sala_bundle(tmp_path):
-    out = build_sala_bundle.build(tmp_path / "kiosk-sala-bundle", "https://exemplo.test")
-    names = {p.name for p in out.iterdir()}
-    assert {"kiosk_agent.py", "install_windows.ps1", "install_linux.sh",
-            "kiosk-sala.service", "README_INSTALACAO_SALAS.md", "VERSION.txt"} <= names
-    assert "https://exemplo.test" in (out / "install_windows.ps1").read_text(encoding="utf-8-sig")
-    assert (tmp_path / "kiosk-sala-bundle.zip").exists()

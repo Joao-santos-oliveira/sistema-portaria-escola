@@ -25,15 +25,54 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, str(ROOT / "kiosk-sala"))
 
-import kiosk_agent  # noqa: E402
 from sarom_common import (  # noqa: E402
     DEFAULT_CLASSROOM_DEVICE,
     DEFAULT_CLASSROOM_TOKEN,
     SaromApi,
     turma_to_sala_and_shift,
 )
+
+
+class _OfflineSalaBuffer:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def load(self) -> list[dict]:
+        if not self.path.exists():
+            return []
+        return json.loads(self.path.read_text(encoding="utf-8"))
+
+    def _save_unlocked(self, items: list[dict]) -> None:
+        self.path.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+
+    def append(self, ev: dict) -> None:
+        items = self.load()
+        items.append(ev)
+        self._save_unlocked(items)
+
+
+def _build_classroom_event(sala_id: str, card_uid: str, occurred_at: datetime) -> dict:
+    return {
+        "event_id": f"web-{sala_id}-{int(occurred_at.timestamp())}-{card_uid}",
+        "sala_id": sala_id,
+        "card_uid": card_uid,
+        "timestamp": occurred_at.isoformat(),
+        "is_offline_sync": False,
+    }
+
+
+def _post_sala_readings(api: SaromApi, sala_id: str, events: list[dict]) -> dict:
+    payload = events[0] if len(events) == 1 else {"sala_id": sala_id, "events": events}
+    return api.post(
+        "/api/v1/salas/leitura",
+        payload,
+        headers={
+            "X-Device-Token": DEFAULT_CLASSROOM_TOKEN,
+            "X-Device-Code": DEFAULT_CLASSROOM_DEVICE,
+        },
+        auth=False,
+    )
 
 HIK_DEVICE_ID = "DS-K1T804BEF-SIM"
 OUTAGE_SALAS = ("sala-05", "sala-09", "sala-13")
@@ -212,16 +251,16 @@ def run(api: SaromApi, day: date, seed: int) -> int:
           f"(+{len(plan.gate_dup)} toques repetidos; {len(plan.gate_offline)} retidas no buffer do Hikvision durante a queda)")
 
     # 2) Salas: ao vivo ou buffer offline em disco (3 salas em queda de 07:00 a 07:15)
-    buffers: dict[str, kiosk_agent.AtomicClassroomBuffer] = {}
+    buffers: dict[str, _OfflineSalaBuffer] = {}
     for tap in plan.taps:
-        ev = kiosk_agent.build_classroom_event(tap.sala, tap.card, datetime.fromisoformat(iso(tap.hhmmss)))
+        ev = _build_classroom_event(tap.sala, tap.card, datetime.fromisoformat(iso(tap.hhmmss)))
         if tap.sala in OUTAGE_SALAS and in_outage(tap.hhmmss):
-            buf = buffers.setdefault(tap.sala, kiosk_agent.AtomicClassroomBuffer(buf_dir / f".offline_buffer_{tap.sala}.json"))
+            buf = buffers.setdefault(tap.sala, _OfflineSalaBuffer(buf_dir / f".offline_buffer_{tap.sala}.json"))
             ev["is_offline_sync"] = True
             buf.append(ev)
             obs["sala_buffered"] += 1
             continue
-        resp = kiosk_agent.post_readings(api.base_url, DEFAULT_CLASSROOM_TOKEN, DEFAULT_CLASSROOM_DEVICE, tap.sala, [ev])
+        resp = _post_sala_readings(api, tap.sala, [ev])
         for r in resp["results"]:
             obs[f"sala_{r['result_status']}"] += 1
     print(f"[2/5] Salas: {len(plan.taps) - obs['sala_buffered']} leituras ao vivo | {obs['sala_buffered']} em buffer offline "
@@ -243,7 +282,8 @@ def run(api: SaromApi, day: date, seed: int) -> int:
         rng.shuffle(items)
         buf._save_unlocked(items)  # noqa: SLF001
         replay_copy[sala] = json.loads(json.dumps(items))
-        kiosk_agent.flush_offline_buffer(buf, api.base_url, DEFAULT_CLASSROOM_TOKEN, DEFAULT_CLASSROOM_DEVICE, sala)
+        _post_sala_readings(api, sala, items)
+        buf.path.unlink(missing_ok=True)
     offline_batch = {"AcsEvent": {"responseStatusStrg": "OK", "numOfMatches": len(plan.gate_offline), "InfoList": [
         gate_json(s["card_uid"], iso(hh), next(serial), offline=True)
         for hh, s in sorted(plan.gate_offline, key=lambda x: x[0], reverse=True)]}}
@@ -255,7 +295,7 @@ def run(api: SaromApi, day: date, seed: int) -> int:
     # 5) Replay idempotente (reenvio acidental dos mesmos lotes)
     replay_new = 0
     for sala, items in replay_copy.items():
-        r = kiosk_agent.post_readings(api.base_url, DEFAULT_CLASSROOM_TOKEN, DEFAULT_CLASSROOM_DEVICE, sala, items)
+        r = _post_sala_readings(api, sala, items)
         replay_new += r["registered"]
     gate_replay = api.post("/hikvision/events", offline_batch, auth=False).get("backend_response", {})
     replay_new += gate_replay.get("processed", 0)

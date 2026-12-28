@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -31,6 +31,16 @@ import {
 import { ALL_STANDARD_CLASSES, SCHOOL_STAGES } from '../lib/schoolClasses';
 import { CustomSelect, SelectOption } from '../components/CustomSelect';
 import { StatusLegendBox } from '../components/StatusLegendBox';
+import {
+  buildClassroomIdempotencyKey,
+  checkServerHealth,
+  enqueueReading,
+  flushOfflineQueue,
+  getPendingCount,
+  loadOfflineCache,
+  playOfflineAlertBeep,
+  saveOfflineCache,
+} from '../services/offlineQueue';
 import {
   ClassroomLiveAlertStudent,
   ClassroomSummary,
@@ -274,6 +284,15 @@ export function ClassroomsPage({
   const [chamadaSubView, setChamadaSubView] = useState<ChamadaSubView>('leituras');
   const [chamadaSpecialRoomFilter, setChamadaSpecialRoomFilter] = useState<string>('');
 
+  // Estado da resiliência offline (IndexedDB + Service Worker + Alerta híbrido)
+  const [isOnline, setIsOnline] = useState<boolean>(() => navigator.onLine);
+  const [pendingCount, setPendingCount] = useState<number>(0);
+  const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'done' | 'auth_error'>('idle');
+  const [cardInput, setCardInput] = useState<string>('');
+  const [scanningCard, setScanningCard] = useState<boolean>(false);
+  const usbInputRef = useRef<HTMLInputElement>(null);
+  const hadOfflineFailureRef = useRef<boolean>(false);
+
   // Estado da tela Grade Horária (/salas/grade)
   const [gradeViewMode, setGradeViewMode] = useState<GradeViewMode>('calendario');
   const [gradeTurma, setGradeTurma] = useState<string>(() => {
@@ -366,11 +385,28 @@ export function ClassroomsPage({
       setAllGrades(gradesData);
       setSigaLogs(logsData);
       setStudents(studentsData);
+      setIsOnline(true);
       if (salasData.length > 0 && !grSalaId) {
         setGrSalaId(String(salasData[0].id));
       }
+
+      // Cache local para operação integralmente offline em /salas
+      saveOfflineCache('summary', sumData);
+      saveOfflineCache('salas', salasData);
+      saveOfflineCache('grades', gradesData);
+      saveOfflineCache('students', studentsData);
     } catch (err) {
-      console.error(err);
+      console.warn('Falha ao carregar dados do servidor, usando cache local:', err);
+      const [cSum, cSalas, cGrades, cStudents] = await Promise.all([
+        loadOfflineCache<ClassroomSummary>('summary'),
+        loadOfflineCache<SalaItem[]>('salas'),
+        loadOfflineCache<GradeHorariaItem[]>('grades'),
+        loadOfflineCache<Student[]>('students'),
+      ]);
+      if (cSum) setSummary(cSum);
+      if (cSalas) setSalas(cSalas);
+      if (cGrades) setAllGrades(cGrades);
+      if (cStudents) setStudents(cStudents);
     }
   }, [grSalaId, isSalaRole]);
 
@@ -379,6 +415,79 @@ export function ClassroomsPage({
     const t = setInterval(loadAll, 7000);
     return () => clearInterval(t);
   }, [loadAll]);
+
+  // Monitoramento de rede (online/offline + ping /api/v1/health) e flush automático
+  const runAutoFlush = useCallback(async () => {
+    const cnt = await getPendingCount();
+    setPendingCount(cnt);
+    if (cnt === 0) return;
+
+    const healthy = await checkServerHealth(3000);
+    setIsOnline(healthy);
+    if (!healthy) return;
+
+    setSyncState('syncing');
+    const res = await flushOfflineQueue();
+    setPendingCount(res.remaining);
+    if (res.authError) {
+      setSyncState('auth_error');
+    } else if (res.remaining === 0 && res.synced > 0) {
+      hadOfflineFailureRef.current = false;
+      setSyncState('done');
+      await loadAll();
+      setTimeout(() => {
+        setSyncState((cur) => (cur === 'done' ? 'idle' : cur));
+      }, 5000);
+    } else {
+      setSyncState('idle');
+    }
+  }, [loadAll]);
+
+  useEffect(() => {
+    getPendingCount().then(setPendingCount).catch(() => {});
+
+    const handleOnline = () => {
+      checkServerHealth(3000).then((ok) => {
+        setIsOnline(ok);
+        if (ok) runAutoFlush();
+      });
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    const healthTimer = setInterval(async () => {
+      const ok = await checkServerHealth(3000);
+      setIsOnline(ok);
+      if (ok) {
+        const cnt = await getPendingCount();
+        setPendingCount(cnt);
+        if (cnt > 0) {
+          runAutoFlush();
+        }
+      }
+    }, 10000);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      clearInterval(healthTimer);
+    };
+  }, [runAutoFlush]);
+
+  // Bloqueio de fechamento acidental enquanto houver leituras pendentes na fila
+  useEffect(() => {
+    if (pendingCount === 0) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [pendingCount]);
 
   // Utilitários de data/hora atual
   const now = new Date();
@@ -474,6 +583,94 @@ export function ClassroomsPage({
   }, [allGrades]);
 
   // Ações
+  const handleCardScanSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawUid = cardInput.trim();
+    if (!rawUid || scanningCard) return;
+
+    setScanningCard(true);
+    setCardInput('');
+    const nowIso = new Date().toISOString();
+    const schoolDate = summary?.school_date || nowIso.slice(0, 10);
+    const salaTarget = activeSalaForTurma?.codigo || 'sala-01';
+    const idemKey = buildClassroomIdempotencyKey({
+      schoolDate,
+      turmaEfetiva: activeTurma,
+      disciplinaEfetiva: effectiveDisciplina,
+      cardUid: rawUid,
+    });
+    const payload = {
+      sala_id: salaTarget,
+      card_uid: rawUid,
+      timestamp: nowIso,
+      event_id: `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      is_offline_sync: false,
+      active_turma: activeTurma,
+      override_disciplina: overrideDisciplina.trim() || undefined,
+      allow_other_classes: allowOtherClasses,
+    };
+
+    const queueOffline = async () => {
+      const count = await enqueueReading({
+        idempotency_key: idemKey,
+        timestamp_leitura: nowIso,
+        turma_efetiva: activeTurma,
+        disciplina_efetiva: effectiveDisciplina,
+        payload,
+        created_at: nowIso,
+      });
+      setPendingCount(count);
+      setIsOnline(false);
+      if (!hadOfflineFailureRef.current) {
+        hadOfflineFailureRef.current = true;
+        playOfflineAlertBeep();
+      }
+      notify('Sem internet — chamada salva neste computador');
+    };
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      const resp = await fetch('/api/v1/salas/leitura', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Token': 'ces-device-token-salas-usb-01',
+          'X-Device-Code': 'salas-usb-hid-hub',
+          'X-Idempotency-Key': idemKey,
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (!resp.ok) {
+        if (resp.status >= 500) {
+          await queueOffline();
+        } else {
+          const errData = await resp.json().catch(() => ({}));
+          notify(errData?.detail || `Erro HTTP ${resp.status}`);
+        }
+      } else {
+        const data = await resp.json();
+        const item = data?.results?.[0];
+        if (item?.attendance_status === 'CLASS_MISMATCH') {
+          notify(item.detail || 'Aluno pertence a outra turma.');
+        } else if (item?.student_name) {
+          notify(`Presença registrada: ${item.student_name}`);
+        } else {
+          notify('Leitura processada.');
+        }
+        await loadAll();
+      }
+    } catch {
+      await queueOffline();
+    } finally {
+      setScanningCard(false);
+      setTimeout(() => usbInputRef.current?.focus(), 20);
+    }
+  };
+
   const handleSeed14Salas = async () => {
     await apiRequest('/api/v1/salas/seed-14?include_sample_schedules=true', {
       method: 'POST',
@@ -799,10 +996,52 @@ export function ClassroomsPage({
 
   return (
     <div className="space-y-6">
+      {/* Faixa Fixa Persistente de Status Offline / Sincronização (sem roubar foco) */}
+      {(syncState === 'done' ||
+        syncState === 'syncing' ||
+        syncState === 'auth_error' ||
+        !isOnline ||
+        pendingCount > 0) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`rounded-xl border px-4 py-3 text-xs font-semibold flex items-center justify-between gap-3 ${
+            syncState === 'done'
+              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+              : syncState === 'syncing'
+              ? 'bg-sky-50 border-sky-300 text-sky-900'
+              : syncState === 'auth_error'
+              ? 'bg-rose-50 border-rose-300 text-rose-900'
+              : 'bg-amber-50 border-amber-300 text-amber-950'
+          }`}
+        >
+          <span>
+            {syncState === 'done'
+              ? 'Todas as chamadas pendentes foram computadas no sistema.'
+              : syncState === 'syncing'
+              ? `Conexão restabelecida — sincronizando ${pendingCount} chamadas pendentes...`
+              : syncState === 'auth_error'
+              ? `Sessão expirada — faça login novamente para sincronizar ${pendingCount} chamadas pendentes.`
+              : `Computador sem acesso à internet — chamadas não computadas no servidor (${pendingCount} pendentes). Reenvio automático ao voltar.`}
+          </span>
+          {pendingCount > 0 && isOnline && syncState !== 'syncing' && (
+            <button
+              type="button"
+              onClick={runAutoFlush}
+              className="rounded-lg bg-white border border-slate-300 px-3 py-1 text-xs font-bold text-slate-800 hover:bg-slate-50 shrink-0"
+            >
+              Sincronizar agora
+            </button>
+          )}
+        </div>
+      )}
+
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-slate-900 text-white px-4 py-3 text-xs font-medium shadow-xl flex items-center gap-3">
+        <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-slate-900 text-white px-4 py-3 text-xs font-medium shadow-xl flex items-center gap-3 pointer-events-auto">
           <span>{toast}</span>
           <button
+            type="button"
+            tabIndex={-1}
             onClick={() => setToast(null)}
             className="text-slate-400 hover:text-white"
           >
@@ -944,13 +1183,19 @@ export function ClassroomsPage({
 
               <div className="lg:col-span-3 space-y-1.5">
                 <label className="block text-xs font-bold text-slate-700">
-                  Filtrar Sala Especial (opcional)
+                  Leitor USB 125 kHz (passar cartão)
                 </label>
-                <CustomSelect
-                  value={chamadaSpecialRoomFilter}
-                  onChange={setChamadaSpecialRoomFilter}
-                  options={specialRoomFilterOptions}
-                />
+                <form onSubmit={handleCardScanSubmit} className="flex gap-2">
+                  <input
+                    ref={usbInputRef}
+                    type="text"
+                    value={cardInput}
+                    onChange={(e) => setCardInput(e.target.value)}
+                    placeholder="Aproxime o cartão do leitor..."
+                    autoFocus
+                    className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/25 focus:border-emerald-700"
+                  />
+                </form>
               </div>
 
               <div className="lg:col-span-2 pb-0.5">
@@ -964,6 +1209,23 @@ export function ClassroomsPage({
                   <span>Outra turma</span>
                 </label>
               </div>
+            </div>
+
+            <div className="px-5 pb-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+              <div className="flex items-center gap-2 text-xs text-slate-600">
+                <span className="font-semibold">Espaço Especial:</span>
+                <CustomSelect
+                  className="w-64"
+                  value={chamadaSpecialRoomFilter}
+                  onChange={setChamadaSpecialRoomFilter}
+                  options={specialRoomFilterOptions}
+                />
+              </div>
+              {pendingCount > 0 && (
+                <span className="text-xs font-semibold text-amber-800">
+                  {pendingCount} leitura(s) aguardando envio neste computador
+                </span>
+              )}
             </div>
           </div>
 

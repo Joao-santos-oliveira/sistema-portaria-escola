@@ -229,7 +229,7 @@ def generate_synthetic_students(total: int = 260, seed: int = 1435) -> list[dict
 
 def build_desired_grades(late_tolerance: int) -> list[dict]:
     grades: list[dict] = []
-    disc_manha = ["Língua Portuguesa", "Matemática", "Ciências", "História", "Geografia"]
+    disc_manha = ["Língua Portuguesa", "Matemática", "Ciências", "História", "Geografia", "Inglês"]
     disc_tarde = ["Linguagem Oral", "Psicomotricidade", "Artes", "Música", "Recreação Dirigida"]
     for shift_map, slots, discs in ((SALA_TURMA_MANHA, SLOTS_MANHA, disc_manha), (SALA_TURMA_TARDE, SLOTS_TARDE, disc_tarde)):
         for sala, turma in shift_map.items():
