@@ -271,6 +271,13 @@ export function ClassroomsPage({
   const [sigaLogs, setSigaLogs] = useState<SyncSigaLogItem[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Utilitários de data/hora atual
+  const now = new Date();
+  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(
+    now.getMinutes()
+  ).padStart(2, '0')}`;
+  const todayWeekday = now.getDay() === 0 ? 6 : now.getDay() - 1;
+
   // Estado persistente da turma ativa
   const [activeTurma, setActiveTurma] = useState<string>(() => {
     try {
@@ -303,6 +310,9 @@ export function ClassroomsPage({
     }
   });
   const [gradeSalaFilter, setGradeSalaFilter] = useState<string>('');
+  const [mobileGradeDay, setMobileGradeDay] = useState<number>(() =>
+    todayWeekday <= 4 ? todayWeekday : 0
+  );
 
   // Estado da tela Controle da Direção (/salas/direcao)
   const [direcaoTab, setDirecaoTab] = useState<DirecaoTabKey>('turmas');
@@ -336,6 +346,11 @@ export function ClassroomsPage({
   const [showManualModal, setShowManualModal] = useState(false);
   const [manualStudentId, setManualStudentId] = useState<string>('');
   const [manualObs, setManualObs] = useState<string>('Aluno sem cartão RFID na sala');
+
+  const isCoarsePointer =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -488,13 +503,6 @@ export function ClassroomsPage({
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [pendingCount]);
-
-  // Utilitários de data/hora atual
-  const now = new Date();
-  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(
-    now.getMinutes()
-  ).padStart(2, '0')}`;
-  const todayWeekday = now.getDay() === 0 ? 6 : now.getDay() - 1;
 
   // Dados derivados exclusivos da Turma Ativa (para /salas)
   const turmaGradesToday = useMemo(
@@ -968,11 +976,10 @@ export function ClassroomsPage({
       slotMap.set(`${ini}-${fim}`, { inicio: ini, fim });
     }
 
-    // Se a turma ainda não tiver horários, exibe grade base sugerida do turno correspondente
     if (slotMap.size === 0) {
       const isAfternoon =
         gradeTurma.includes('Maternal') ||
-        gradeTurma.includes('Período') && filtered.length === 0 && false;
+        (gradeTurma.includes('Período') && filtered.length === 0 && false);
       const defaults = isAfternoon ? DEFAULT_AFTERNOON_SLOTS : DEFAULT_MORNING_SLOTS;
       for (const s of defaults) {
         slotMap.set(`${s.inicio}-${s.fim}`, { inicio: s.inicio, fim: s.fim });
@@ -995,7 +1002,7 @@ export function ClassroomsPage({
   }, [allGrades, gradeTurma, gradeSalaFilter]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       {/* Faixa Fixa Persistente de Status Offline / Sincronização (sem roubar foco) */}
       {(syncState === 'done' ||
         syncState === 'syncing' ||
@@ -1005,7 +1012,7 @@ export function ClassroomsPage({
         <div
           role="status"
           aria-live="polite"
-          className={`rounded-xl border px-4 py-3 text-xs font-semibold flex items-center justify-between gap-3 ${
+          className={`rounded-xl border px-3.5 sm:px-4 py-3 text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 ${
             syncState === 'done'
               ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
               : syncState === 'syncing'
@@ -1028,7 +1035,7 @@ export function ClassroomsPage({
             <button
               type="button"
               onClick={runAutoFlush}
-              className="rounded-lg bg-white border border-slate-300 px-3 py-1 text-xs font-bold text-slate-800 hover:bg-slate-50 shrink-0"
+              className="self-start sm:self-auto rounded-lg bg-white border border-slate-300 px-3 py-1.5 sm:py-1 text-xs font-bold text-slate-800 hover:bg-slate-50 shrink-0"
             >
               Sincronizar agora
             </button>
@@ -1037,15 +1044,15 @@ export function ClassroomsPage({
       )}
 
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-slate-900 text-white px-4 py-3 text-xs font-medium shadow-xl flex items-center gap-3 pointer-events-auto">
+        <div className="fixed bottom-20 md:bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 rounded-xl bg-slate-900 text-white px-4 py-3 text-xs font-medium shadow-xl flex items-center justify-between gap-3 pointer-events-auto">
           <span>{toast}</span>
           <button
             type="button"
             tabIndex={-1}
             onClick={() => setToast(null)}
-            className="text-slate-400 hover:text-white"
+            className="text-slate-400 hover:text-white p-0.5"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
@@ -1056,9 +1063,9 @@ export function ClassroomsPage({
       {mode === 'chamada' && (
         <>
           {/* Cabeçalho da Turma Ativa */}
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5 sm:gap-4">
             <div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <span className="inline-flex items-center rounded-md bg-emerald-700 px-2.5 py-1 text-xs font-bold text-white">
                   Turma ativa: {activeTurma}
                 </span>
@@ -1071,12 +1078,25 @@ export function ClassroomsPage({
                   {summary ? formatDateOnlyBR(summary.school_date) : 'Hoje'}
                 </span>
               </div>
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-2">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mt-2">
                 Frequência da Turma — {activeTurma}
               </h1>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => {
+                  if (turmaStudents.length > 0 && !manualStudentId) {
+                    setManualStudentId(String(turmaStudents[0].id));
+                  }
+                  setShowManualModal(true);
+                }}
+                className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-2 rounded-xl sm:rounded-lg bg-[#14532D] px-4 py-2 text-xs font-bold text-white hover:bg-emerald-900 shadow-2xs transition-colors touch-manipulation"
+              >
+                <UserPlus className="h-4 w-4 shrink-0" />
+                <span>Presença Sem Cartão</span>
+              </button>
+
               {!isSalaRole && (
                 <button
                   type="button"
@@ -1094,50 +1114,46 @@ export function ClassroomsPage({
                       `chamada_${activeTurma}.xlsx`
                     )
                   }
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:border-[#14532D] hover:text-[#14532D] shadow-2xs disabled:opacity-50 transition-colors"
+                  className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-2 rounded-xl sm:rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:border-[#14532D] hover:text-[#14532D] shadow-2xs disabled:opacity-50 transition-colors touch-manipulation"
                 >
-                  <FileSpreadsheet className="h-4 w-4 text-[#14532D]" />
-                  Planilha da Turma (.xlsx)
+                  <FileSpreadsheet className="h-4 w-4 text-[#14532D] shrink-0" />
+                  <span>Planilha (.xlsx)</span>
                 </button>
               )}
-              <button
-                onClick={() => {
-                  if (turmaStudents.length > 0 && !manualStudentId) {
-                    setManualStudentId(String(turmaStudents[0].id));
-                  }
-                  setShowManualModal(true);
-                }}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#14532D] px-4 py-2 text-xs font-bold text-white hover:bg-emerald-900 shadow-2xs transition-colors"
-              >
-                <UserPlus className="h-4 w-4" />
-                Presença Sem Cartão
-              </button>
+
               <button
                 onClick={loadAll}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-2xs"
+                title="Atualizar dados"
+                className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl sm:rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-2xs touch-manipulation"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Atualizar
+                <span className="hidden sm:inline">Atualizar</span>
               </button>
             </div>
           </div>
 
-          {/* Barra de Seleção Personalizada (Turma + Disciplina + Espaço Especial + Exceção) */}
-          <div className="bg-white rounded-xl border border-slate-300/90 shadow-xs">
-            <div className="bg-slate-50 border-b border-slate-200 px-5 py-3 rounded-t-xl flex flex-wrap items-center justify-between gap-2">
+          {/* Barra de Seleção Personalizada (Turma + Disciplina + Leitor USB + Espaço Especial) */}
+          <div className="bg-white rounded-2xl sm:rounded-xl border border-slate-300/90 shadow-xs">
+            <div className="bg-slate-50 border-b border-slate-200 px-4 sm:px-5 py-3 rounded-t-2xl sm:rounded-t-xl flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2 text-xs font-bold text-slate-800">
                 <BookOpenCheck className="h-4 w-4 text-[#14532D]" />
                 Configuração da Aula em Andamento
               </span>
               <span className="text-xs text-slate-600">
                 Disciplina ativa:{' '}
-                <strong className={currentSlot || overrideDisciplina.trim() ? 'text-[#14532D]' : 'text-amber-700'}>
+                <strong
+                  className={
+                    currentSlot || overrideDisciplina.trim()
+                      ? 'text-[#14532D]'
+                      : 'text-amber-700'
+                  }
+                >
                   {effectiveDisciplina}
                 </strong>
               </span>
             </div>
 
-            <div className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+            <div className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-4 items-end">
               <div className="lg:col-span-3 space-y-1.5">
                 <label className="block text-xs font-bold text-slate-700">
                   Turma Ativa
@@ -1155,15 +1171,15 @@ export function ClassroomsPage({
                 <label className="block text-xs font-bold text-slate-700">
                   Aula vigente / Troca de disciplina
                 </label>
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 whitespace-nowrap bg-slate-100 border border-slate-200 px-3 py-2.5 rounded-xl font-mono">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 whitespace-nowrap bg-slate-100 border border-slate-200 px-3 py-2 sm:py-2.5 rounded-xl font-mono self-start sm:self-auto">
                     <Clock className="h-3.5 w-3.5 text-slate-500" />
                     {currentSlot
                       ? `${currentSlot.hora_inicio.slice(0, 5)}–${currentSlot.hora_fim.slice(0, 5)}`
                       : `${hhmm} (Sem aula)`}
                   </span>
                   <CustomSelect
-                    className="flex-1"
+                    className="flex-1 w-full"
                     value={overrideDisciplina}
                     onChange={setOverrideDisciplina}
                     searchable
@@ -1192,30 +1208,40 @@ export function ClassroomsPage({
                     value={cardInput}
                     onChange={(e) => setCardInput(e.target.value)}
                     placeholder="Aproxime o cartão do leitor..."
-                    autoFocus
-                    className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/25 focus:border-emerald-700"
+                    autoFocus={!isCoarsePointer}
+                    className="flex-1 min-h-[42px] sm:min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-base sm:text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/25 focus:border-emerald-700"
                   />
+                  {cardInput.trim().length > 0 && (
+                    <button
+                      type="submit"
+                      tabIndex={-1}
+                      disabled={scanningCard}
+                      className="rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white shrink-0 hover:bg-emerald-800"
+                    >
+                      Ler
+                    </button>
+                  )}
                 </form>
               </div>
 
               <div className="lg:col-span-2 pb-0.5">
-                <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold text-slate-700 cursor-pointer select-none hover:bg-slate-100 transition-colors">
+                <label className="min-h-[42px] sm:min-h-0 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 cursor-pointer select-none hover:bg-slate-100 transition-colors touch-manipulation">
                   <input
                     type="checkbox"
                     checked={allowOtherClasses}
                     onChange={(e) => setAllowOtherClasses(e.target.checked)}
-                    className="rounded border-slate-300 text-[#14532D] focus:ring-[#14532D]"
+                    className="h-4 w-4 rounded border-slate-300 text-[#14532D] focus:ring-[#14532D]"
                   />
-                  <span>Outra turma</span>
+                  <span>Permitir outra turma</span>
                 </label>
               </div>
             </div>
 
-            <div className="px-5 pb-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-              <div className="flex items-center gap-2 text-xs text-slate-600">
+            <div className="px-4 sm:px-5 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-t border-slate-100 pt-3">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 text-xs text-slate-600 w-full sm:w-auto">
                 <span className="font-semibold">Espaço Especial:</span>
                 <CustomSelect
-                  className="w-64"
+                  className="w-full sm:w-64"
                   value={chamadaSpecialRoomFilter}
                   onChange={setChamadaSpecialRoomFilter}
                   options={specialRoomFilterOptions}
@@ -1234,8 +1260,8 @@ export function ClassroomsPage({
             const mismatch = turmaPresencas.find((p) => p.status === 'CLASS_MISMATCH');
             if (!mismatch) return null;
             return (
-              <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-xs text-orange-950 flex items-center gap-2.5">
-                <AlertCircle className="h-4 w-4 text-orange-600 shrink-0" />
+              <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-xs text-orange-950 flex items-start sm:items-center gap-2.5">
+                <AlertCircle className="h-4 w-4 text-orange-600 shrink-0 mt-0.5 sm:mt-0" />
                 <span className="font-medium">
                   {mismatch.observacao ||
                     `${mismatch.student_name || 'Aluno'} não pertence ao ${activeTurma} — turma cadastrada: ${mismatch.student_grade_class || 'outra turma'}`}
@@ -1245,29 +1271,29 @@ export function ClassroomsPage({
           })()}
 
           {/* 4 KPIs EXCLUSIVOS da Turma Selecionada */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white rounded-2xl border border-slate-200 p-5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
               <p className="text-xs font-semibold text-slate-500">
                 Alunos do {activeTurma}
               </p>
-              <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
+              <p className="mt-1.5 sm:mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
                 {turmaStudents.length}
               </p>
-              <p className="mt-1 text-xs text-slate-400">
-                {turmaGradesToday.length} aulas na grade de hoje
+              <p className="mt-1 text-[11px] sm:text-xs text-slate-400">
+                {turmaGradesToday.length} aulas na grade hoje
               </p>
             </div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-emerald-600 p-5">
+            <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-emerald-600 p-4 sm:p-5">
               <p className="text-xs font-semibold text-slate-500">
-                Presentes hoje ({activeTurma})
+                Presentes hoje
               </p>
-              <div className="mt-2 flex items-baseline gap-2">
-                <p className="text-3xl font-bold tracking-tight text-slate-900">
+              <div className="mt-1.5 sm:mt-2 flex items-baseline gap-2">
+                <p className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
                   {turmaValidStudentIds.size}
                 </p>
                 {turmaStudents.length > 0 && (
-                  <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                  <span className="text-[11px] sm:text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
                     {Math.round(
                       (turmaValidStudentIds.size / turmaStudents.length) * 100
                     )}
@@ -1275,46 +1301,46 @@ export function ClassroomsPage({
                   </span>
                 )}
               </div>
-              <p className="mt-1 text-xs text-slate-400">
-                {turmaPresencas.length} leitura(s) registradas na turma
+              <p className="mt-1 text-[11px] sm:text-xs text-slate-400">
+                {turmaPresencas.length} leitura(s) na turma
               </p>
             </div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 p-5">
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
               <p className="text-xs font-semibold text-slate-500">
-                Atrasos tolerados ({activeTurma})
+                Atrasos tolerados
               </p>
-              <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
+              <p className="mt-1.5 sm:mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
                 {turmaLateCount}
               </p>
-              <p className="mt-1 text-xs text-slate-400">
-                após tolerância inicial da aula
+              <p className="mt-1 text-[11px] sm:text-xs text-slate-400">
+                após tolerância inicial
               </p>
             </div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-amber-500 p-5">
+            <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-amber-500 p-4 sm:p-5">
               {isSalaRole ? (
                 <>
                   <p className="text-xs font-semibold text-slate-500">
                     Sem registro na aula
                   </p>
-                  <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
+                  <p className="mt-1.5 sm:mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
                     {Math.max(0, turmaStudents.length - turmaValidStudentIds.size)}
                   </p>
-                  <p className="mt-1 text-xs text-slate-400">
-                    ainda não passaram o cartão na sala
+                  <p className="mt-1 text-[11px] sm:text-xs text-slate-400">
+                    ainda sem leitura na sala
                   </p>
                 </>
               ) : (
                 <>
                   <p className="text-xs font-semibold text-slate-500">
-                    Na escola × sem leitura na sala
+                    Portaria × sem sala
                   </p>
-                  <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
+                  <p className="mt-1.5 sm:mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
                     {turmaAlerts.length}
                   </p>
-                  <p className="mt-1 text-xs text-slate-400">
-                    passaram na portaria, pendentes no {activeTurma}
+                  <p className="mt-1 text-[11px] sm:text-xs text-slate-400">
+                    entraram, pendentes na sala
                   </p>
                 </>
               )}
@@ -1327,22 +1353,26 @@ export function ClassroomsPage({
           {/* Alerta Acionável da Turma (somente perfil Diretoria) */}
           {!isSalaRole && turmaAlerts.length > 0 && (
             <div className="rounded-2xl bg-amber-50/90 border border-amber-200 p-4 text-xs space-y-2.5">
-              <div className="flex items-center gap-2 font-bold text-amber-950">
-                <AlertCircle className="h-4 w-4 text-amber-600 shrink-0" />
+              <div className="flex items-start sm:items-center gap-2 font-bold text-amber-950">
+                <AlertCircle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
                 <span>
                   {turmaAlerts.length} aluno(s) do {activeTurma} entraram pela portaria hoje, mas ainda não passaram o cartão na sala:
                 </span>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2">
                 {turmaAlerts.map((al) => (
                   <div
                     key={al.student_id}
-                    className="inline-flex items-center gap-2 rounded-xl bg-white border border-amber-200 px-3 py-1.5 text-slate-800 shadow-2xs"
+                    className="flex items-center justify-between sm:inline-flex gap-2 rounded-xl bg-white border border-amber-200 px-3 py-2 sm:py-1.5 text-slate-800 shadow-2xs"
                   >
-                    <strong className="font-semibold">{al.full_name}</strong>
-                    <span className="text-slate-400 font-mono">
-                      portaria {formatTimeBR(al.gate_entered_at).slice(0, 5)}
-                    </span>
+                    <div className="min-w-0">
+                      <strong className="font-semibold block sm:inline truncate">
+                        {al.full_name}
+                      </strong>
+                      <span className="text-slate-400 font-mono sm:ml-1.5 block sm:inline text-[11px]">
+                        portaria {formatTimeBR(al.gate_entered_at).slice(0, 5)}
+                      </span>
+                    </div>
                     <button
                       onClick={() =>
                         handleQuickManualPresence(
@@ -1351,7 +1381,7 @@ export function ClassroomsPage({
                           'Confirmado em sala pelo professor (entrou na portaria sem leitura USB)'
                         )
                       }
-                      className="ml-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-800 transition-colors"
+                      className="shrink-0 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1.5 sm:py-0.5 text-[11px] font-bold text-emerald-800 transition-colors touch-manipulation"
                     >
                       Confirmar em sala
                     </button>
@@ -1361,145 +1391,253 @@ export function ClassroomsPage({
             </div>
           )}
 
-          {/* Tabela Exclusiva da Turma: Leituras Registradas vs Lista Nominal Completa */}
+          {/* Leituras Registradas vs Lista Nominal Completa */}
           <section className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="inline-flex rounded-xl bg-slate-100 p-1 gap-1 self-start">
+            <div className="p-3.5 sm:px-5 sm:py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+              <div className="grid grid-cols-2 sm:inline-flex rounded-xl bg-slate-100 p-1 gap-1 w-full sm:w-auto">
                 <button
                   onClick={() => setChamadaSubView('leituras')}
-                  className={`rounded-lg px-4 py-1.5 text-xs font-bold transition-all ${
+                  className={`rounded-lg px-2.5 sm:px-4 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
                     chamadaSubView === 'leituras'
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Leituras do {activeTurma} ({turmaPresencas.length})
+                  Leituras ({turmaPresencas.length})
                 </button>
                 <button
                   onClick={() => setChamadaSubView('nominal')}
-                  className={`rounded-lg px-4 py-1.5 text-xs font-bold transition-all ${
+                  className={`rounded-lg px-2.5 sm:px-4 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
                     chamadaSubView === 'nominal'
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Lista Nominal da Turma ({turmaStudents.length})
+                  Lista Nominal ({turmaStudents.length})
                 </button>
               </div>
 
               <span className="text-xs text-slate-500">
-                Mostrando exclusivamente registros de <strong>{activeTurma}</strong>
+                Registros exclusivos de <strong>{activeTurma}</strong>
               </span>
             </div>
 
             {chamadaSubView === 'leituras' ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-100 bg-slate-50/50 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      <th className="py-3 px-5">Horário</th>
-                      <th className="py-3 px-5">Aluno</th>
-                      <th className="py-3 px-5">Sala</th>
-                      <th className="py-3 px-5">Disciplina / Horário</th>
-                      <th className="py-3 px-5">Situação</th>
-                      {!isSalaRole && (
-                        <th className="py-3 px-5 text-right">Diário SIGA</th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {turmaPresencas.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={isSalaRole ? 5 : 6}
-                          className="py-14 text-center text-sm text-slate-400"
-                        >
-                          Nenhuma leitura registrada para <strong>{activeTurma}</strong> hoje.
-                        </td>
-                      </tr>
-                    ) : (
-                      turmaPresencas.map((p) => {
-                        const stCfg = STATUS_BADGE[p.status] || STATUS_BADGE.PRESENT;
-                        const sgCfg =
-                          SIGA_BADGE[p.siga_sync_status] || SIGA_BADGE.SKIPPED;
-                        return (
-                          <tr key={p.id} className="hover:bg-slate-50/70">
-                            <td className="py-3.5 px-5 font-mono text-xs text-slate-600 whitespace-nowrap">
-                              {formatTimeBR(p.occurred_at)}
-                            </td>
-                            <td className="py-3.5 px-5">
-                              <p className="font-semibold text-slate-900">
+              turmaPresencas.length === 0 ? (
+                <div className="py-14 px-4 text-center text-sm text-slate-400">
+                  Nenhuma leitura registrada para <strong>{activeTurma}</strong> hoje.
+                </div>
+              ) : (
+                <>
+                  {/* MOBILE (< md): Cards de Leitura */}
+                  <div className="md:hidden divide-y divide-slate-100">
+                    {turmaPresencas.map((p) => {
+                      const stCfg = STATUS_BADGE[p.status] || STATUS_BADGE.PRESENT;
+                      const sgCfg =
+                        SIGA_BADGE[p.siga_sync_status] || SIGA_BADGE.SKIPPED;
+                      return (
+                        <div key={p.id} className="p-4 space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-slate-900">
                                 {p.student_name || 'Cartão não vinculado'}
                               </p>
-                              <p className="text-xs text-slate-400">
+                              <p className="text-xs text-slate-500 mt-0.5">
+                                <span className="font-mono">{formatTimeBR(p.occurred_at)}</span> •{' '}
                                 {p.enrollment_code || p.card_uid}
-                                {p.observacao ? ` • ${p.observacao}` : ''}
                               </p>
-                            </td>
-                            <td className="py-3.5 px-5 text-xs text-slate-600">
-                              {p.sala_nome}
-                            </td>
-                            <td className="py-3.5 px-5 text-xs text-slate-700">
+                            </div>
+                            <span
+                              className={`shrink-0 inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${stCfg.cls}`}
+                            >
+                              {stCfg.label}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-0.5">
+                            <span>
                               {p.disciplina ? (
                                 <>
-                                  <span className="font-semibold text-slate-900">
-                                    {p.disciplina}
-                                  </span>
-                                  <span className="block text-slate-400">
-                                    {p.horario_aula}
-                                  </span>
+                                  <strong className="text-slate-800">{p.disciplina}</strong>{' '}
+                                  <span className="text-slate-400">({p.horario_aula})</span>
                                 </>
                               ) : (
                                 <span className="text-slate-400">Fora da grade</span>
-                              )}
-                            </td>
-                            <td className="py-3.5 px-5 whitespace-nowrap">
-                              <span
-                                className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${stCfg.cls}`}
-                              >
-                                {stCfg.label}
-                              </span>
-                            </td>
+                              )}{' '}
+                              • {p.sala_nome}
+                            </span>
+
                             {!isSalaRole && (
-                              <td className="py-3.5 px-5 whitespace-nowrap text-right">
+                              <span
+                                className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${sgCfg.cls}`}
+                              >
+                                {sgCfg.label}
+                              </span>
+                            )}
+                          </div>
+
+                          {p.observacao && (
+                            <p className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-1.5 text-xs text-slate-600">
+                              {p.observacao}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* DESKTOP (md+): Tabela */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-100 bg-slate-50/50 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                          <th className="py-3 px-5">Horário</th>
+                          <th className="py-3 px-5">Aluno</th>
+                          <th className="py-3 px-5">Sala</th>
+                          <th className="py-3 px-5">Disciplina / Horário</th>
+                          <th className="py-3 px-5">Situação</th>
+                          {!isSalaRole && (
+                            <th className="py-3 px-5 text-right">Diário SIGA</th>
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {turmaPresencas.map((p) => {
+                          const stCfg = STATUS_BADGE[p.status] || STATUS_BADGE.PRESENT;
+                          const sgCfg =
+                            SIGA_BADGE[p.siga_sync_status] || SIGA_BADGE.SKIPPED;
+                          return (
+                            <tr key={p.id} className="hover:bg-slate-50/70">
+                              <td className="py-3.5 px-5 font-mono text-xs text-slate-600 whitespace-nowrap">
+                                {formatTimeBR(p.occurred_at)}
+                              </td>
+                              <td className="py-3.5 px-5">
+                                <p className="font-semibold text-slate-900">
+                                  {p.student_name || 'Cartão não vinculado'}
+                                </p>
+                                <p className="text-xs text-slate-400">
+                                  {p.enrollment_code || p.card_uid}
+                                  {p.observacao ? ` • ${p.observacao}` : ''}
+                                </p>
+                              </td>
+                              <td className="py-3.5 px-5 text-xs text-slate-600">
+                                {p.sala_nome}
+                              </td>
+                              <td className="py-3.5 px-5 text-xs text-slate-700">
+                                {p.disciplina ? (
+                                  <>
+                                    <span className="font-semibold text-slate-900">
+                                      {p.disciplina}
+                                    </span>
+                                    <span className="block text-slate-400">
+                                      {p.horario_aula}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="text-slate-400">Fora da grade</span>
+                                )}
+                              </td>
+                              <td className="py-3.5 px-5 whitespace-nowrap">
                                 <span
-                                  className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${sgCfg.cls}`}
+                                  className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${stCfg.cls}`}
                                 >
-                                  {sgCfg.label}
+                                  {stCfg.label}
                                 </span>
                               </td>
-                            )}
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
+                              {!isSalaRole && (
+                                <td className="py-3.5 px-5 whitespace-nowrap text-right">
+                                  <span
+                                    className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${sgCfg.cls}`}
+                                  >
+                                    {sgCfg.label}
+                                  </span>
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )
+            ) : turmaStudents.length === 0 ? (
+              <div className="py-14 px-4 text-center text-sm text-slate-400">
+                Nenhum aluno ativo cadastrado na turma {activeTurma}.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-100 bg-slate-50/50 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      <th className="py-3 px-5">Aluno</th>
-                      <th className="py-3 px-5">Matrícula</th>
-                      <th className="py-3 px-5">Cartão RFID</th>
-                      <th className="py-3 px-5">Status Hoje na Sala</th>
-                      <th className="py-3 px-5 text-right">Ação Rápida</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {turmaStudents.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={5}
-                          className="py-14 text-center text-sm text-slate-400"
-                        >
-                          Nenhum aluno ativo cadastrado na turma {activeTurma}.
-                        </td>
+              <>
+                {/* MOBILE (< md): Lista Nominal em Cards */}
+                <div className="md:hidden divide-y divide-slate-100">
+                  {turmaStudents.map((st) => {
+                    const isPresent = turmaValidStudentIds.has(st.id);
+                    const inGateAlert = turmaAlerts.some(
+                      (a) => a.student_id === st.id
+                    );
+                    return (
+                      <div
+                        key={st.id}
+                        className="p-4 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-sm font-bold text-slate-900 truncate">
+                            {st.full_name}
+                          </p>
+                          <p className="text-xs font-mono text-slate-500">
+                            {st.enrollment_code} • {st.card_uid || 'Sem cartão'}
+                          </p>
+                          <div>
+                            {isPresent ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Presente em sala
+                              </span>
+                            ) : inGateAlert ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                                <AlertCircle className="h-3 w-3" />
+                                Na escola (sem leitura)
+                              </span>
+                            ) : (
+                              <span className="inline-flex rounded-full bg-slate-100 border border-slate-200 px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
+                                Sem registro hoje
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {!isPresent && (
+                          <button
+                            onClick={() =>
+                              handleQuickManualPresence(
+                                st.id,
+                                st.grade_class,
+                                'Lançamento nominal direto na lista da turma'
+                              )
+                            }
+                            className="shrink-0 min-h-[38px] rounded-xl border border-emerald-200 bg-emerald-50/70 active:bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-900 transition-colors touch-manipulation"
+                          >
+                            Marcar Presença
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* DESKTOP (md+): Tabela Nominal */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-100 bg-slate-50/50 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        <th className="py-3 px-5">Aluno</th>
+                        <th className="py-3 px-5">Matrícula</th>
+                        <th className="py-3 px-5">Cartão RFID</th>
+                        <th className="py-3 px-5">Status Hoje na Sala</th>
+                        <th className="py-3 px-5 text-right">Ação Rápida</th>
                       </tr>
-                    ) : (
-                      turmaStudents.map((st) => {
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {turmaStudents.map((st) => {
                         const isPresent = turmaValidStudentIds.has(st.id);
                         const inGateAlert = turmaAlerts.some(
                           (a) => a.student_id === st.id
@@ -1550,11 +1688,11 @@ export function ClassroomsPage({
                             </td>
                           </tr>
                         );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </section>
         </>
@@ -1565,47 +1703,47 @@ export function ClassroomsPage({
       ======================================================================== */}
       {mode === 'grade' && (
         <>
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
                 Planejamento Pedagógico • {allGrades.length} horários ativos na escola
               </p>
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mt-1">
                 Grade Horária — Calendário Semanal
               </h1>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5">
               {/* Alternador Calendário Semanal vs Blocos por Turma */}
-              <div className="inline-flex rounded-xl bg-white border border-slate-200 p-1 gap-1">
+              <div className="grid grid-cols-2 sm:inline-flex rounded-xl bg-white border border-slate-200 p-1 gap-1">
                 <button
                   onClick={() => setGradeViewMode('calendario')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs font-bold transition-all ${
                     gradeViewMode === 'calendario'
                       ? 'bg-emerald-700 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <CalendarDays className="h-3.5 w-3.5" />
-                  Calendário Semanal
+                  Calendário
                 </button>
                 <button
                   onClick={() => setGradeViewMode('blocos')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs font-bold transition-all ${
                     gradeViewMode === 'blocos'
                       ? 'bg-emerald-700 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <LayoutGrid className="h-3.5 w-3.5" />
-                  Blocos por Turma
+                  Por Turma
                 </button>
               </div>
 
               {!isSalaRole && salas.length === 0 && (
                 <button
                   onClick={handleSeed14Salas}
-                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Inicializar 14 Salas Padrão
                 </button>
@@ -1613,9 +1751,14 @@ export function ClassroomsPage({
 
               {!isSalaRole && (
                 <button
-                  onClick={() => openNewGradeModal({ turma: gradeTurma })}
+                  onClick={() =>
+                    openNewGradeModal({
+                      turma: gradeTurma,
+                      dia: mobileGradeDay,
+                    })
+                  }
                   disabled={salas.length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40 transition-colors"
+                  className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl sm:rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40 transition-colors touch-manipulation"
                 >
                   <Plus className="h-4 w-4" />
                   Nova Aula na Grade
@@ -1627,7 +1770,7 @@ export function ClassroomsPage({
           {gradeViewMode === 'calendario' ? (
             <>
               {/* Barra de Filtro do Calendário */}
-              <div className="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-1 md:grid-cols-12 gap-4 items-end shadow-2xs">
+              <div className="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-1 md:grid-cols-12 gap-3.5 sm:gap-4 items-end shadow-2xs">
                 <div className="md:col-span-5 space-y-1">
                   <label className="block text-xs font-semibold text-slate-700">
                     Turma em exibição no calendário
@@ -1656,7 +1799,7 @@ export function ClassroomsPage({
                   />
                 </div>
 
-                <div className="md:col-span-3 flex items-center justify-between md:justify-end gap-3 pb-1 text-xs text-slate-500">
+                <div className="md:col-span-3 flex items-center justify-between md:justify-end gap-3 pb-0.5 text-xs text-slate-500">
                   <span>
                     <strong className="text-slate-900">{calendarData.totalClasses}</strong>{' '}
                     aulas/semana em <strong>{gradeTurma}</strong>
@@ -1664,8 +1807,153 @@ export function ClassroomsPage({
                 </div>
               </div>
 
-              {/* Matriz Visual do Calendário Semanal (Segunda a Sexta × Horários) */}
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+              {/* =============================================================
+                  MOBILE & TABLET (< lg): SELETOR DE DIA + LINHA DO TEMPO VERTICAL
+              ============================================================= */}
+              <div className="lg:hidden space-y-3">
+                {/* Seletor Seg | Ter | Qua | Qui | Sex */}
+                <div className="grid grid-cols-5 gap-1.5 bg-white rounded-2xl border border-slate-200 p-1.5 shadow-2xs">
+                  {CALENDAR_DAYS.map((day) => {
+                    const isSelected = mobileGradeDay === day.value;
+                    const isToday = day.value === todayWeekday;
+                    return (
+                      <button
+                        key={day.value}
+                        type="button"
+                        onClick={() => setMobileGradeDay(day.value)}
+                        className={`relative rounded-xl py-2.5 px-1 text-center transition-all touch-manipulation ${
+                          isSelected
+                            ? 'bg-emerald-700 text-white shadow-xs'
+                            : isToday
+                            ? 'bg-emerald-50 text-emerald-900 font-bold'
+                            : 'text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="block text-xs font-bold">{day.short}</span>
+                        {isToday && (
+                          <span
+                            className={`mt-0.5 block text-[9px] font-extrabold uppercase ${
+                              isSelected ? 'text-emerald-100' : 'text-emerald-700'
+                            }`}
+                          >
+                            Hoje
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Lista Vertical de Horários do Dia Selecionado */}
+                <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
+                  {calendarData.slots.map((slot, idx) => {
+                    const slotKey = `${slot.inicio}-${slot.fim}`;
+                    const items =
+                      calendarData.cellLookup.get(
+                        `${mobileGradeDay}|${slotKey}`
+                      ) || [];
+
+                    return (
+                      <div key={slotKey} className="p-3.5 sm:p-4 flex gap-3.5 items-stretch">
+                        <div className="w-20 shrink-0 flex flex-col justify-center border-r border-slate-100 pr-3">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            {idx + 1}º Hor.
+                          </span>
+                          <span className="font-mono text-xs font-bold text-slate-800 mt-0.5">
+                            {slot.inicio}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            às {slot.fim}
+                          </span>
+                        </div>
+
+                        <div className="flex-1 min-w-0">
+                          {items.length === 0 ? (
+                            isSalaRole ? (
+                              <div className="h-full min-h-[56px] rounded-xl bg-slate-50/80 border border-slate-100 flex items-center justify-center text-xs font-medium text-slate-400">
+                                Horário sem aula
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openNewGradeModal({
+                                    turma: gradeTurma,
+                                    dia: mobileGradeDay,
+                                    inicio: slot.inicio,
+                                    fim: slot.fim,
+                                  })
+                                }
+                                className="w-full h-full min-h-[60px] rounded-xl border border-dashed border-slate-200 active:border-emerald-500 active:bg-emerald-50/50 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-400 active:text-emerald-700 transition-colors touch-manipulation"
+                              >
+                                <Plus className="h-4 w-4" />
+                                <span>Sem aula • Adicionar</span>
+                              </button>
+                            )
+                          ) : (
+                            <div className="space-y-2">
+                              {items.map((g) => {
+                                const pal = getDisciplinePalette(g.disciplina);
+                                return (
+                                  <div
+                                    key={g.id}
+                                    className={`rounded-xl border p-3 ${pal.bg} ${pal.border}`}
+                                  >
+                                    <div className="flex items-start justify-between gap-2">
+                                      <div className="min-w-0">
+                                        <p
+                                          className={`text-sm font-bold leading-snug ${pal.title}`}
+                                        >
+                                          {g.disciplina}
+                                        </p>
+                                        {g.professor_nome && (
+                                          <p className="mt-0.5 text-xs text-slate-600 truncate">
+                                            {g.professor_nome}
+                                          </p>
+                                        )}
+                                      </div>
+
+                                      {!isSalaRole && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteGrade(g.id)}
+                                          aria-label="Remover horário"
+                                          className="p-1.5 rounded-lg bg-white/80 border border-slate-200/70 text-slate-500 active:text-rose-600 shrink-0 touch-manipulation"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-semibold ${pal.pill}`}
+                                      >
+                                        {SPECIAL_SHARED_ROOMS.find((sp) =>
+                                          matchesSpecialRoomFilter(
+                                            sp.codigo,
+                                            g.sala_codigo,
+                                            g.sala_nome
+                                          )
+                                        )?.filterLabel || g.turma}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* =============================================================
+                  DESKTOP (lg+): MATRIZ SEMANAL COMPLETA (SEG A SEX)
+              ============================================================= */}
+              <div className="hidden lg:block bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
                 <div className="overflow-x-auto">
                   <table className="w-full border-collapse min-w-[920px]">
                     <thead>
@@ -1707,7 +1995,6 @@ export function ClassroomsPage({
                         const slotKey = `${slot.inicio}-${slot.fim}`;
                         return (
                           <tr key={slotKey} className="divide-x divide-slate-200">
-                            {/* Coluna do Horário */}
                             <td className="py-4 px-4 bg-slate-50/70 align-middle whitespace-nowrap">
                               <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
                                 {idx + 1}º Horário
@@ -1717,7 +2004,6 @@ export function ClassroomsPage({
                               </span>
                             </td>
 
-                            {/* Células Seg..Sex */}
                             {CALENDAR_DAYS.map((day) => {
                               const items =
                                 calendarData.cellLookup.get(
@@ -1823,7 +2109,7 @@ export function ClassroomsPage({
               </div>
             </>
           ) : (
-            /* VISÃO EM BLOCOS POR TURMA (Educação Infantil -> Ensino Médio) */
+            /* VISÃO EM BLOCOS POR TURMA */
             <div className="space-y-6">
               {SCHOOL_STAGES.map((stage) => (
                 <div key={stage.id} className="space-y-3">
@@ -1831,7 +2117,7 @@ export function ClassroomsPage({
                     {stage.label}
                   </h2>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
                     {stage.classes.map((cls) => {
                       const clsGrades = allGrades.filter((g) => g.turma === cls);
                       const todayClsGrades = clsGrades
@@ -1846,7 +2132,7 @@ export function ClassroomsPage({
                       return (
                         <div
                           key={cls}
-                          className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col justify-between hover:border-emerald-400 hover:shadow-sm transition-all"
+                          className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-col justify-between hover:border-emerald-400 hover:shadow-sm transition-all"
                         >
                           <div>
                             <div className="flex items-center justify-between gap-2">
@@ -1894,7 +2180,7 @@ export function ClassroomsPage({
                               handleSelectActiveTurma(cls);
                               setGradeViewMode('calendario');
                             }}
-                            className="mt-4 w-full rounded-xl bg-slate-100 hover:bg-emerald-700 hover:text-white py-2 text-xs font-bold text-slate-800 transition-colors"
+                            className="mt-4 w-full min-h-[40px] sm:min-h-0 rounded-xl bg-slate-100 hover:bg-emerald-700 hover:text-white active:bg-emerald-800 active:text-white py-2 text-xs font-bold text-slate-800 transition-colors touch-manipulation"
                           >
                             Abrir Calendário Semanal
                           </button>
@@ -1910,32 +2196,32 @@ export function ClassroomsPage({
       )}
 
       {/* ========================================================================
-          VISÃO 3: CONTROLE DA DIREÇÃO (/salas/direcao) — GESTÃO, RELATÓRIOS & AÇÕES
+          VISÃO 3: CONTROLE DA DIREÇÃO (/salas/direcao)
       ======================================================================== */}
       {mode === 'direcao' && (
         <>
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
                 Visão Executiva da Escola •{' '}
                 {summary ? formatDateOnlyBR(summary.school_date) : 'Hoje'}
               </p>
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
-                Controle da Direção & Coordenação Pedagógica
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mt-1">
+                Controle da Direção & Coordenação
               </h1>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-2.5">
               <input
                 type="date"
                 value={direcaoDate}
                 onChange={(e) => setDirecaoDate(e.target.value)}
                 title="Filtrar dia para contingência e reenvio SIGA"
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                className="w-full sm:w-auto min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
               />
 
               <CustomSelect
-                className="w-48"
+                className="w-full sm:w-48"
                 value={direcaoTurma}
                 onChange={setDirecaoTurma}
                 searchable
@@ -1960,31 +2246,31 @@ export function ClassroomsPage({
                     `contingencia_siga_${direcaoTurma || 'todas'}_${direcaoDate || 'pendentes'}.xlsx`
                   );
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50 touch-manipulation"
               >
-                <Download className="h-3.5 w-3.5" />
-                Contingência SIGA (.xlsx)
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Contingência SIGA</span>
               </button>
 
               <button
                 onClick={handleBatchRetrySiga}
                 disabled={batchRetrying}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 touch-manipulation"
               >
                 <RotateCw
-                  className={`h-3.5 w-3.5 text-emerald-700 ${
+                  className={`h-3.5 w-3.5 text-emerald-700 shrink-0 ${
                     batchRetrying ? 'animate-spin' : ''
                   }`}
                 />
-                Reenfileirar Falhas SIGA
+                <span className="truncate">Reenfileirar SIGA</span>
               </button>
 
               <button
                 onClick={loadAll}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
+                className="col-span-2 sm:col-span-1 min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 touch-manipulation"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Atualizar Painel
+                <span>Atualizar Painel</span>
               </button>
             </div>
           </div>
@@ -2004,65 +2290,63 @@ export function ClassroomsPage({
             )[0];
 
             return (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-emerald-600 p-5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-emerald-600 p-4 sm:p-5">
                   <p className="text-xs font-semibold text-slate-500">
-                    Presenças Confirmadas em Sala
+                    Presenças em Sala
                   </p>
-                  <p className="mt-2 text-3xl font-bold text-slate-900">
+                  <p className="mt-1.5 sm:mt-2 text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums">
                     {validPres}
                   </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    em {summary?.total_grades_hoje ?? 0} aulas programadas hoje
+                  <p className="mt-1 text-[11px] sm:text-xs text-slate-500">
+                    em {summary?.total_grades_hoje ?? 0} aulas hoje
                   </p>
                 </div>
 
-                <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-amber-500 p-5">
+                <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-amber-500 p-4 sm:p-5">
                   <p className="text-xs font-semibold text-slate-500">
-                    Evasão Interna (Portaria × Sala)
+                    Portaria × Sala
                   </p>
-                  <p className="mt-2 text-3xl font-bold text-slate-900">
+                  <p className="mt-1.5 sm:mt-2 text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums">
                     {missingAll}
                   </p>
-                  <p className="mt-1 text-xs text-slate-500">
+                  <p className="mt-1 text-[11px] sm:text-xs text-slate-500">
                     {missingAll === 0
-                      ? '100% dos alunos na escola estão em sala'
-                      : 'entraram na portaria e não leram na sala'}
+                      ? '100% em sala'
+                      : 'sem leitura na sala'}
                   </p>
                 </div>
 
-                <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-sky-600 p-5">
+                <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-sky-600 p-4 sm:p-5">
                   <p className="text-xs font-semibold text-slate-500">
-                    Índice de Pontualidade nas Aulas
+                    Pontualidade
                   </p>
-                  <div className="mt-2 flex items-baseline gap-2">
-                    <p className="text-3xl font-bold text-slate-900">
+                  <div className="mt-1.5 sm:mt-2 flex items-baseline gap-1.5">
+                    <p className="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums">
                       {punctualityRate}%
                     </p>
-                    <span className="text-xs text-amber-700 font-semibold">
-                      ({lateAll} atrasos)
+                    <span className="text-[11px] text-amber-700 font-semibold">
+                      ({lateAll})
                     </span>
                   </div>
-                  <p className="mt-1 text-xs text-slate-500 truncate">
+                  <p className="mt-1 text-[11px] sm:text-xs text-slate-500 truncate">
                     {topLateTurma && topLateTurma.lateCount > 0
-                      ? `Maior atenção: ${topLateTurma.turma} (${topLateTurma.lateCount})`
-                      : 'Sem concentração crítica de atrasos'}
+                      ? `Atenção: ${topLateTurma.turma}`
+                      : 'Sem concentração crítica'}
                   </p>
                 </div>
 
-                <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-indigo-600 p-5">
+                <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-indigo-600 p-4 sm:p-5">
                   <p className="text-xs font-semibold text-slate-500">
-                    Leitores USB & Diário SIGA
+                    Salas & SIGA
                   </p>
-                  <div className="mt-2 flex items-baseline gap-2">
-                    <p className="text-3xl font-bold text-slate-900">
+                  <div className="mt-1.5 sm:mt-2 flex items-baseline gap-1.5">
+                    <p className="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums">
                       {salasWithReads}/{salas.length || 14}
                     </p>
-                    <span className="text-xs text-slate-500">salas c/ leitura</span>
                   </div>
-                  <p className="mt-1 text-xs text-slate-500">
+                  <p className="mt-1 text-[11px] sm:text-xs text-slate-500">
                     SIGA: {summary?.siga_sincronizados ?? 0} OK •{' '}
-                    {summary?.siga_pendentes ?? 0} fila •{' '}
                     <span
                       className={
                         (summary?.siga_falhas ?? 0) > 0
@@ -2078,17 +2362,17 @@ export function ClassroomsPage({
             );
           })()}
 
-          {/* Central de Relatórios & Planilhas Formatadas (.XLSX e .PDF) da Direção */}
-          <div className="bg-white rounded-xl border border-slate-300/90 shadow-xs overflow-hidden">
-            <div className="bg-slate-50 border-b border-slate-200 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <FileSpreadsheet className="h-4 w-4 text-[#14532D]" />
+          {/* Central de Relatórios & Planilhas Formatadas (.XLSX e .PDF) */}
+          <div className="bg-white rounded-2xl sm:rounded-xl border border-slate-300/90 shadow-xs overflow-hidden">
+            <div className="bg-slate-50 border-b border-slate-200 px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <FileSpreadsheet className="h-4 w-4 text-[#14532D] shrink-0 mt-0.5 sm:mt-0" />
                 <div>
                   <h2 className="text-sm font-bold text-slate-900">
                     Planilhas Formatadas (.XLSX) e Relatórios da Direção
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Arquivos prontos com cabeçalho institucional, filtros automáticos e colunas ajustadas para o Excel.
+                    Arquivos com cabeçalho institucional e colunas ajustadas para o Excel.
                   </p>
                 </div>
               </div>
@@ -2097,12 +2381,12 @@ export function ClassroomsPage({
                 onClick={() => navigate('/analytics')}
                 className="inline-flex items-center gap-1 text-xs font-bold text-[#14532D] hover:text-emerald-900 self-start sm:self-auto"
               >
-                <span>Dashboards por período e Power BI</span>
+                <span>Dashboards e Power BI</span>
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <button
                 type="button"
                 disabled={downloadingReport === 'chamada-xlsx'}
@@ -2117,7 +2401,7 @@ export function ClassroomsPage({
                     'chamada_salas_ces.xlsx'
                   )
                 }
-                className="group flex items-center justify-between gap-3 rounded-xl border border-slate-300/90 bg-white hover:border-[#14532D] hover:bg-emerald-50/35 px-4 py-3.5 text-left shadow-2xs transition-all disabled:opacity-50"
+                className="group flex items-center justify-between gap-3 rounded-xl border border-slate-300/90 bg-white hover:border-[#14532D] active:bg-emerald-50/40 px-4 py-3.5 text-left shadow-2xs transition-all disabled:opacity-50 touch-manipulation"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <FileSpreadsheet className="h-5 w-5 text-[#14532D] shrink-0" />
@@ -2147,7 +2431,7 @@ export function ClassroomsPage({
                     'frequencia_turmas_ces.xlsx'
                   )
                 }
-                className="group flex items-center justify-between gap-3 rounded-xl border border-slate-300/90 bg-white hover:border-[#14532D] hover:bg-emerald-50/35 px-4 py-3.5 text-left shadow-2xs transition-all disabled:opacity-50"
+                className="group flex items-center justify-between gap-3 rounded-xl border border-slate-300/90 bg-white hover:border-[#14532D] active:bg-emerald-50/40 px-4 py-3.5 text-left shadow-2xs transition-all disabled:opacity-50 touch-manipulation"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <Users className="h-5 w-5 text-[#14532D] shrink-0" />
@@ -2177,7 +2461,7 @@ export function ClassroomsPage({
                     'fechamento_diario_sarom.pdf'
                   )
                 }
-                className="group flex items-center justify-between gap-3 rounded-xl border border-slate-300/90 bg-white hover:border-[#14532D] hover:bg-emerald-50/35 px-4 py-3.5 text-left shadow-2xs transition-all disabled:opacity-50"
+                className="group flex items-center justify-between gap-3 rounded-xl border border-slate-300/90 bg-white hover:border-[#14532D] active:bg-emerald-50/40 px-4 py-3.5 text-left shadow-2xs transition-all disabled:opacity-50 touch-manipulation"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <FileText className="h-5 w-5 text-amber-700 shrink-0" />
@@ -2207,7 +2491,7 @@ export function ClassroomsPage({
                     'auditoria_portaria_sarom.xlsx'
                   )
                 }
-                className="group flex items-center justify-between gap-3 rounded-xl border border-slate-300/90 bg-white hover:border-[#14532D] hover:bg-emerald-50/35 px-4 py-3.5 text-left shadow-2xs transition-all disabled:opacity-50"
+                className="group flex items-center justify-between gap-3 rounded-xl border border-slate-300/90 bg-white hover:border-[#14532D] active:bg-emerald-50/40 px-4 py-3.5 text-left shadow-2xs transition-all disabled:opacity-50 touch-manipulation"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <FileSpreadsheet className="h-5 w-5 text-slate-700 shrink-0" />
@@ -2227,31 +2511,33 @@ export function ClassroomsPage({
 
           <StatusLegendBox variant="salas" showSiga />
 
-          {/* Alerta Geral de Evasão Interna (Toda a Escola) com Ação em 1 Clique */}
+          {/* Alerta Geral de Evasão Interna */}
           {summary && summary.missing_in_classroom_alerts.length > 0 && (
-            <div className="rounded-2xl bg-amber-50/90 border border-amber-200 p-5 text-xs space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-bold text-amber-950">
-                  <AlertCircle className="h-4 w-4 text-amber-600 shrink-0" />
-                  <span>
-                    Alerta de Controle Interno: {summary.missing_in_classroom_alerts.length}{' '}
-                    aluno(s) passaram pela Portaria hoje, mas ainda não registraram presença em nenhuma sala:
-                  </span>
-                </div>
+            <div className="rounded-2xl bg-amber-50/90 border border-amber-200 p-4 sm:p-5 text-xs space-y-3">
+              <div className="flex items-start sm:items-center gap-2 font-bold text-amber-950">
+                <AlertCircle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+                <span>
+                  Alerta de Controle Interno: {summary.missing_in_classroom_alerts.length}{' '}
+                  aluno(s) passaram pela Portaria hoje, mas ainda não registraram presença em sala:
+                </span>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2">
                 {summary.missing_in_classroom_alerts.map((al) => (
                   <div
                     key={al.student_id}
-                    className="inline-flex items-center gap-2 rounded-xl bg-white border border-amber-200 px-3 py-1.5 text-slate-800 shadow-2xs"
+                    className="flex items-center justify-between sm:inline-flex gap-2 rounded-xl bg-white border border-amber-200 px-3 py-2 sm:py-1.5 text-slate-800 shadow-2xs"
                   >
-                    <strong className="font-semibold">{al.full_name}</strong>
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-600">
-                      {al.grade_class}
-                    </span>
-                    <span className="text-slate-400 font-mono">
-                      portaria {formatTimeBR(al.gate_entered_at).slice(0, 5)}
-                    </span>
+                    <div className="min-w-0">
+                      <strong className="font-semibold block sm:inline truncate">
+                        {al.full_name}
+                      </strong>
+                      <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 sm:ml-1.5 mr-1.5 sm:mr-0 mt-0.5 sm:mt-0">
+                        {al.grade_class}
+                      </span>
+                      <span className="text-slate-400 font-mono text-[11px] sm:ml-1.5">
+                        portaria {formatTimeBR(al.gate_entered_at).slice(0, 5)}
+                      </span>
+                    </div>
                     <button
                       onClick={() =>
                         handleQuickManualPresence(
@@ -2260,9 +2546,9 @@ export function ClassroomsPage({
                           'Regularizado pela Direção no painel de controle interno'
                         )
                       }
-                      className="rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-800 transition-colors"
+                      className="shrink-0 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1.5 sm:py-0.5 text-[11px] font-bold text-emerald-800 transition-colors touch-manipulation"
                     >
-                      Confirmar presença
+                      Confirmar
                     </button>
                   </div>
                 ))}
@@ -2272,45 +2558,45 @@ export function ClassroomsPage({
 
           {/* Painel Gerencial com 3 Sub-visões da Direção */}
           <section className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1 gap-1 self-start">
+            <div className="p-3.5 sm:px-5 sm:py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="grid grid-cols-3 sm:inline-flex rounded-xl bg-slate-100 p-1 gap-1 w-full sm:w-auto">
                 <button
                   onClick={() => setDirecaoTab('turmas')}
-                  className={`rounded-lg px-4 py-1.5 text-xs font-bold transition-all ${
+                  className={`rounded-lg px-2 sm:px-4 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
                     direcaoTab === 'turmas'
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Frequência por Turma ({ALL_STANDARD_CLASSES.length})
+                  Turmas ({ALL_STANDARD_CLASSES.length})
                 </button>
                 <button
                   onClick={() => setDirecaoTab('salas')}
-                  className={`rounded-lg px-4 py-1.5 text-xs font-bold transition-all ${
+                  className={`rounded-lg px-2 sm:px-4 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
                     direcaoTab === 'salas'
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  14 Salas & Leitores USB ({salas.length})
+                  Salas ({salas.length})
                 </button>
                 <button
                   onClick={() => setDirecaoTab('siga')}
-                  className={`rounded-lg px-4 py-1.5 text-xs font-bold transition-all ${
+                  className={`rounded-lg px-2 sm:px-4 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
                     direcaoTab === 'siga'
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Auditoria Fila SIGA ({sigaLogs.length})
+                  SIGA ({sigaLogs.length})
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 w-full sm:w-auto">
                 {direcaoTab === 'salas' && (
                   <button
                     onClick={() => setShowSalaModal(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="w-full sm:w-auto min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Nova Sala
@@ -2319,7 +2605,7 @@ export function ClassroomsPage({
 
                 {direcaoTab === 'siga' && (
                   <CustomSelect
-                    className="w-52"
+                    className="w-full sm:w-56"
                     value={sigaStatusFilter}
                     onChange={setSigaStatusFilter}
                     options={[
@@ -2336,88 +2622,168 @@ export function ClassroomsPage({
 
             {/* ABA DIREÇÃO 1: RAIO-X CONSOLIDADO POR TURMA */}
             {direcaoTab === 'turmas' && (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-100 bg-slate-50/60 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      <th className="py-3 px-5">Turma</th>
-                      <th className="py-3 px-5">Sala Padrão</th>
-                      <th className="py-3 px-5 text-center">Matriculados</th>
-                      <th className="py-3 px-5 text-center">Presentes em Sala</th>
-                      <th className="py-3 px-5 text-center">Atrasos</th>
-                      <th className="py-3 px-5 text-center">Sem Leitura Sala</th>
-                      <th className="py-3 px-5 w-52">Frequência Hoje</th>
-                      <th className="py-3 px-5 text-right">Ação</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {classBreakdown.map((row) => (
-                      <tr key={row.turma} className="hover:bg-slate-50/70">
-                        <td className="py-3.5 px-5 font-bold text-slate-900">
-                          {row.turma}
-                        </td>
-                        <td className="py-3.5 px-5 text-xs text-slate-600">
-                          {row.salaNome}
-                        </td>
-                        <td className="py-3.5 px-5 text-center font-mono text-xs text-slate-700">
-                          {row.enrolledCount}
-                        </td>
-                        <td className="py-3.5 px-5 text-center font-mono text-xs font-bold text-emerald-700">
-                          {row.presentCount}
-                        </td>
-                        <td className="py-3.5 px-5 text-center font-mono text-xs text-amber-700">
-                          {row.lateCount}
-                        </td>
-                        <td className="py-3.5 px-5 text-center">
-                          {row.missingInRoom.length > 0 ? (
-                            <span className="inline-flex rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">
-                              {row.missingInRoom.length} alerta(s)
-                            </span>
-                          ) : (
-                            <span className="text-xs text-slate-400">0</span>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-5">
-                          <div className="flex items-center gap-2.5">
-                            <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${
-                                  row.rate >= 75
-                                    ? 'bg-emerald-600'
-                                    : row.rate >= 40
-                                    ? 'bg-amber-500'
-                                    : 'bg-slate-300'
-                                }`}
-                                style={{ width: `${Math.min(100, row.rate)}%` }}
-                              />
-                            </div>
-                            <span className="font-mono text-xs font-bold text-slate-700 w-10 text-right">
-                              {row.rate}%
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              handleSelectActiveTurma(row.turma);
-                              navigate('/salas');
-                            }}
-                            className="rounded-lg border border-slate-200 bg-white hover:bg-emerald-700 hover:text-white hover:border-emerald-700 px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors"
+              <>
+                {/* MOBILE (< md): Cards por Turma */}
+                <div className="md:hidden divide-y divide-slate-100">
+                  {classBreakdown.map((row) => (
+                    <div key={row.turma} className="p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">
+                            {row.turma}
+                          </h3>
+                          <p className="text-xs text-slate-500">{row.salaNome}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleSelectActiveTurma(row.turma);
+                            navigate('/salas');
+                          }}
+                          className="min-h-[36px] rounded-xl border border-slate-200 bg-white active:bg-emerald-700 active:text-white px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors touch-manipulation"
+                        >
+                          Abrir Chamada
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              row.rate >= 75
+                                ? 'bg-emerald-600'
+                                : row.rate >= 40
+                                ? 'bg-amber-500'
+                                : 'bg-slate-300'
+                            }`}
+                            style={{ width: `${Math.min(100, row.rate)}%` }}
+                          />
+                        </div>
+                        <span className="font-mono text-xs font-bold text-slate-800">
+                          {row.rate}%
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1.5 text-center text-[11px]">
+                        <div className="rounded-lg bg-slate-50 py-1.5 px-1">
+                          <span className="block text-slate-400">Matric.</span>
+                          <strong className="font-mono text-slate-800">
+                            {row.enrolledCount}
+                          </strong>
+                        </div>
+                        <div className="rounded-lg bg-emerald-50/60 py-1.5 px-1">
+                          <span className="block text-emerald-700">Pres.</span>
+                          <strong className="font-mono text-emerald-800">
+                            {row.presentCount}
+                          </strong>
+                        </div>
+                        <div className="rounded-lg bg-amber-50/60 py-1.5 px-1">
+                          <span className="block text-amber-700">Atrasos</span>
+                          <strong className="font-mono text-amber-800">
+                            {row.lateCount}
+                          </strong>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 py-1.5 px-1">
+                          <span className="block text-slate-400">Alertas</span>
+                          <strong
+                            className={`font-mono ${
+                              row.missingInRoom.length > 0
+                                ? 'text-amber-700'
+                                : 'text-slate-500'
+                            }`}
                           >
-                            Abrir Chamada
-                          </button>
-                        </td>
+                            {row.missingInRoom.length}
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* DESKTOP (md+): Tabela */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-100 bg-slate-50/60 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        <th className="py-3 px-5">Turma</th>
+                        <th className="py-3 px-5">Sala Padrão</th>
+                        <th className="py-3 px-5 text-center">Matriculados</th>
+                        <th className="py-3 px-5 text-center">Presentes em Sala</th>
+                        <th className="py-3 px-5 text-center">Atrasos</th>
+                        <th className="py-3 px-5 text-center">Sem Leitura Sala</th>
+                        <th className="py-3 px-5 w-52">Frequência Hoje</th>
+                        <th className="py-3 px-5 text-right">Ação</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {classBreakdown.map((row) => (
+                        <tr key={row.turma} className="hover:bg-slate-50/70">
+                          <td className="py-3.5 px-5 font-bold text-slate-900">
+                            {row.turma}
+                          </td>
+                          <td className="py-3.5 px-5 text-xs text-slate-600">
+                            {row.salaNome}
+                          </td>
+                          <td className="py-3.5 px-5 text-center font-mono text-xs text-slate-700">
+                            {row.enrolledCount}
+                          </td>
+                          <td className="py-3.5 px-5 text-center font-mono text-xs font-bold text-emerald-700">
+                            {row.presentCount}
+                          </td>
+                          <td className="py-3.5 px-5 text-center font-mono text-xs text-amber-700">
+                            {row.lateCount}
+                          </td>
+                          <td className="py-3.5 px-5 text-center">
+                            {row.missingInRoom.length > 0 ? (
+                              <span className="inline-flex rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">
+                                {row.missingInRoom.length} alerta(s)
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">0</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-5">
+                            <div className="flex items-center gap-2.5">
+                              <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    row.rate >= 75
+                                      ? 'bg-emerald-600'
+                                      : row.rate >= 40
+                                      ? 'bg-amber-500'
+                                      : 'bg-slate-300'
+                                  }`}
+                                  style={{ width: `${Math.min(100, row.rate)}%` }}
+                                />
+                              </div>
+                              <span className="font-mono text-xs font-bold text-slate-700 w-10 text-right">
+                                {row.rate}%
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleSelectActiveTurma(row.turma);
+                                navigate('/salas');
+                              }}
+                              className="rounded-lg border border-slate-200 bg-white hover:bg-emerald-700 hover:text-white hover:border-emerald-700 px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors"
+                            >
+                              Abrir Chamada
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
 
             {/* ABA DIREÇÃO 2: MAPA DAS 14 SALAS USB */}
             {direcaoTab === 'salas' && (
-              <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 sm:gap-4">
                 {salas.map((s) => {
                   const hasActivity = s.presencas_hoje > 0;
                   return (
@@ -2472,107 +2838,168 @@ export function ClassroomsPage({
 
             {/* ABA DIREÇÃO 3: AUDITORIA FILA SIGA */}
             {direcaoTab === 'siga' && (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-100 bg-slate-50/60 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      <th className="py-3 px-5">Data/Hora</th>
-                      <th className="py-3 px-5">Aluno</th>
-                      <th className="py-3 px-5">Turma / Disciplina</th>
-                      <th className="py-3 px-5">Status SIGA</th>
-                      <th className="py-3 px-5">HTTP / Retorno</th>
-                      <th className="py-3 px-5 text-right">Ação</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {(() => {
-                      const filteredLogs = sigaStatusFilter
-                        ? sigaLogs.filter((l) => l.status === sigaStatusFilter)
-                        : sigaLogs;
-                      if (filteredLogs.length === 0) {
-                        return (
-                          <tr>
-                            <td
-                              colSpan={6}
-                              className="py-14 text-center text-sm text-slate-400"
-                            >
-                              Nenhum registro encontrado na fila SIGA para este filtro.
-                            </td>
-                          </tr>
-                        );
-                      }
-                      return filteredLogs.map((log) => {
-                        const cfg = SIGA_BADGE[log.status] || SIGA_BADGE.PENDING;
-                        return (
-                          <tr key={log.id} className="hover:bg-slate-50/70">
-                            <td className="py-3 px-5 text-xs text-slate-500 whitespace-nowrap">
-                              {formatDateTimeBR(log.created_at)}
-                            </td>
-                            <td className="py-3 px-5">
-                              <p className="text-xs font-bold text-slate-900">
-                                {log.student_name}
-                              </p>
-                              <p className="font-mono text-[11px] text-slate-400">
-                                {log.enrollment_code}
-                              </p>
-                            </td>
-                            <td className="py-3 px-5 text-xs text-slate-700">
-                              {log.turma} • <strong>{log.disciplina}</strong>
-                            </td>
-                            <td className="py-3 px-5 whitespace-nowrap">
-                              <span
-                                className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${cfg.cls}`}
-                              >
-                                {cfg.label} ({log.attempts}x)
-                              </span>
-                            </td>
-                            <td className="py-3 px-5 text-xs text-slate-500 max-w-xs truncate">
-                              {log.http_status ? `HTTP ${log.http_status} — ` : ''}
-                              {log.error_message ||
-                                log.response_summary ||
-                                'Aguardando worker'}
-                            </td>
-                            <td className="py-3 px-5 text-right whitespace-nowrap">
-                              {log.status !== 'SUCCESS' && (
-                                <button
-                                  disabled={retryingLogId === log.id}
-                                  onClick={() => handleRetrySiga(log.id)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              <>
+                {(() => {
+                  const filteredLogs = sigaStatusFilter
+                    ? sigaLogs.filter((l) => l.status === sigaStatusFilter)
+                    : sigaLogs;
+
+                  if (filteredLogs.length === 0) {
+                    return (
+                      <div className="py-14 px-4 text-center text-sm text-slate-400">
+                        Nenhum registro encontrado na fila SIGA para este filtro.
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <>
+                      {/* MOBILE (< md): Cards de Auditoria SIGA */}
+                      <div className="md:hidden divide-y divide-slate-100">
+                        {filteredLogs.map((log) => {
+                          const cfg = SIGA_BADGE[log.status] || SIGA_BADGE.PENDING;
+                          return (
+                            <div key={log.id} className="p-4 space-y-2.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-sm font-bold text-slate-900">
+                                    {log.student_name}
+                                  </p>
+                                  <p className="text-xs text-slate-500 mt-0.5">
+                                    {log.turma} • <strong>{log.disciplina}</strong>
+                                  </p>
+                                </div>
+                                <span
+                                  className={`shrink-0 inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${cfg.cls}`}
                                 >
-                                  <RotateCw
-                                    className={`h-3 w-3 ${
-                                      retryingLogId === log.id ? 'animate-spin' : ''
-                                    }`}
-                                  />
-                                  Reenviar
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      });
-                    })()}
-                  </tbody>
-                </table>
-              </div>
+                                  {cfg.label} ({log.attempts}x)
+                                </span>
+                              </div>
+
+                              <p className="text-xs text-slate-500 break-words">
+                                {log.http_status ? `HTTP ${log.http_status} — ` : ''}
+                                {log.error_message ||
+                                  log.response_summary ||
+                                  'Aguardando worker'}
+                              </p>
+
+                              <div className="flex items-center justify-between gap-2 pt-0.5">
+                                <span className="text-[11px] text-slate-400">
+                                  {formatDateTimeBR(log.created_at)}
+                                </span>
+
+                                {log.status !== 'SUCCESS' && (
+                                  <button
+                                    disabled={retryingLogId === log.id}
+                                    onClick={() => handleRetrySiga(log.id)}
+                                    className="min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 active:bg-slate-50 disabled:opacity-40 touch-manipulation"
+                                  >
+                                    <RotateCw
+                                      className={`h-3 w-3 ${
+                                        retryingLogId === log.id ? 'animate-spin' : ''
+                                      }`}
+                                    />
+                                    Reenviar
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* DESKTOP (md+): Tabela SIGA */}
+                      <div className="hidden md:block overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="border-b border-slate-100 bg-slate-50/60 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                              <th className="py-3 px-5">Data/Hora</th>
+                              <th className="py-3 px-5">Aluno</th>
+                              <th className="py-3 px-5">Turma / Disciplina</th>
+                              <th className="py-3 px-5">Status SIGA</th>
+                              <th className="py-3 px-5">HTTP / Retorno</th>
+                              <th className="py-3 px-5 text-right">Ação</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 text-sm">
+                            {filteredLogs.map((log) => {
+                              const cfg = SIGA_BADGE[log.status] || SIGA_BADGE.PENDING;
+                              return (
+                                <tr key={log.id} className="hover:bg-slate-50/70">
+                                  <td className="py-3 px-5 text-xs text-slate-500 whitespace-nowrap">
+                                    {formatDateTimeBR(log.created_at)}
+                                  </td>
+                                  <td className="py-3 px-5">
+                                    <p className="text-xs font-bold text-slate-900">
+                                      {log.student_name}
+                                    </p>
+                                    <p className="font-mono text-[11px] text-slate-400">
+                                      {log.enrollment_code}
+                                    </p>
+                                  </td>
+                                  <td className="py-3 px-5 text-xs text-slate-700">
+                                    {log.turma} • <strong>{log.disciplina}</strong>
+                                  </td>
+                                  <td className="py-3 px-5 whitespace-nowrap">
+                                    <span
+                                      className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${cfg.cls}`}
+                                    >
+                                      {cfg.label} ({log.attempts}x)
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-5 text-xs text-slate-500 max-w-xs truncate">
+                                    {log.http_status ? `HTTP ${log.http_status} — ` : ''}
+                                    {log.error_message ||
+                                      log.response_summary ||
+                                      'Aguardando worker'}
+                                  </td>
+                                  <td className="py-3 px-5 text-right whitespace-nowrap">
+                                    {log.status !== 'SUCCESS' && (
+                                      <button
+                                        disabled={retryingLogId === log.id}
+                                        onClick={() => handleRetrySiga(log.id)}
+                                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                                      >
+                                        <RotateCw
+                                          className={`h-3 w-3 ${
+                                            retryingLogId === log.id
+                                              ? 'animate-spin'
+                                              : ''
+                                          }`}
+                                        />
+                                        Reenviar
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  );
+                })()}
+              </>
             )}
           </section>
         </>
       )}
 
       {/* ========================================================================
-          MODAL: NOVA AULA NA GRADE HORÁRIA (com CustomSelect)
+          MODAL: NOVA AULA NA GRADE HORÁRIA (Bottom Sheet no mobile)
       ======================================================================== */}
       {showGradeModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-5 sm:p-6 pb-safe shadow-2xl border border-slate-200 max-h-[92dvh] overflow-y-auto">
+            <div className="w-10 h-1 rounded-full bg-slate-200 mx-auto mb-3 sm:hidden" />
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">
                 Adicionar Aula na Grade Horária
               </h3>
               <button
                 onClick={() => setShowGradeModal(false)}
-                className="text-slate-400 hover:text-slate-700"
+                className="p-2 -mr-1 rounded-xl text-slate-400 hover:text-slate-700"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2631,13 +3058,13 @@ export function ClassroomsPage({
                     value={grProf}
                     onChange={(e) => setGrProf(e.target.value)}
                     placeholder="Ex.: Prof. Marcos"
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                    className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 px-3.5 py-2 text-base sm:text-xs font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
-                <div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div className="col-span-2 sm:col-span-1">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Dia da semana
                   </label>
@@ -2660,7 +3087,7 @@ export function ClassroomsPage({
                     required
                     value={grInicio}
                     onChange={(e) => setGrInicio(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold"
+                    className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-xs font-semibold"
                   />
                 </div>
 
@@ -2673,7 +3100,7 @@ export function ClassroomsPage({
                     required
                     value={grFim}
                     onChange={(e) => setGrFim(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold"
+                    className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-xs font-semibold"
                   />
                 </div>
               </div>
@@ -2687,21 +3114,21 @@ export function ClassroomsPage({
                   value={grSigaId}
                   onChange={(e) => setGrSigaId(e.target.value)}
                   placeholder="Ex.: DIARIO-1435-MAT-6EF"
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-mono"
+                  className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 px-3.5 py-2 text-base sm:text-xs font-mono"
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-3">
+              <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2 pt-3 pb-2 sm:pb-0">
                 <button
                   type="button"
                   onClick={() => setShowGradeModal(false)}
-                  className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                  className="min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 sm:border-0 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+                  className="min-h-[44px] sm:min-h-0 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
                 >
                   Salvar no Calendário
                 </button>
@@ -2712,18 +3139,19 @@ export function ClassroomsPage({
       )}
 
       {/* ========================================================================
-          MODAL: PRESENÇA MANUAL EM SALA (ALUNO SEM CARTÃO)
+          MODAL: PRESENÇA MANUAL EM SALA (Bottom Sheet no mobile)
       ======================================================================== */}
       {showManualModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-md w-full p-5 sm:p-6 pb-safe shadow-2xl border border-slate-200 max-h-[90dvh] overflow-y-auto">
+            <div className="w-10 h-1 rounded-full bg-slate-200 mx-auto mb-3 sm:hidden" />
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">
                 Presença Manual — {activeTurma}
               </h3>
               <button
                 onClick={() => setShowManualModal(false)}
-                className="text-slate-400 hover:text-slate-700"
+                className="p-2 -mr-1 rounded-xl text-slate-400 hover:text-slate-700"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2752,21 +3180,21 @@ export function ClassroomsPage({
                   type="text"
                   value={manualObs}
                   onChange={(e) => setManualObs(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs"
+                  className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 px-3.5 py-2 text-base sm:text-xs"
                 />
               </div>
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2 pt-2 pb-2 sm:pb-0">
                 <button
                   type="button"
                   onClick={() => setShowManualModal(false)}
-                  className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                  className="min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 sm:border-0 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={!manualStudentId}
-                  className="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
+                  className="min-h-[44px] sm:min-h-0 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
                 >
                   Confirmar Presença
                 </button>
@@ -2777,18 +3205,19 @@ export function ClassroomsPage({
       )}
 
       {/* ========================================================================
-          MODAL: CADASTRAR NOVA SALA
+          MODAL: CADASTRAR NOVA SALA (Bottom Sheet no mobile)
       ======================================================================== */}
       {showSalaModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-md w-full p-5 sm:p-6 pb-safe shadow-2xl border border-slate-200 max-h-[90dvh] overflow-y-auto">
+            <div className="w-10 h-1 rounded-full bg-slate-200 mx-auto mb-3 sm:hidden" />
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">
                 Cadastrar Sala de Aula
               </h3>
               <button
                 onClick={() => setShowSalaModal(false)}
-                className="text-slate-400 hover:text-slate-700"
+                className="p-2 -mr-1 rounded-xl text-slate-400 hover:text-slate-700"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2803,7 +3232,7 @@ export function ClassroomsPage({
                   required
                   value={sCodigo}
                   onChange={(e) => setSCodigo(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-mono"
+                  className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 px-3.5 py-2 text-base sm:text-xs font-mono"
                 />
               </div>
               <div>
@@ -2816,7 +3245,7 @@ export function ClassroomsPage({
                   value={sNome}
                   onChange={(e) => setSNome(e.target.value)}
                   placeholder="Ex.: Sala 15 — Laboratório"
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs"
+                  className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 px-3.5 py-2 text-base sm:text-xs"
                 />
               </div>
               <div>
@@ -2833,17 +3262,17 @@ export function ClassroomsPage({
                   ]}
                 />
               </div>
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2 pt-2 pb-2 sm:pb-0">
                 <button
                   type="button"
                   onClick={() => setShowSalaModal(false)}
-                  className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                  className="min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 sm:border-0 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+                  className="min-h-[44px] sm:min-h-0 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
                 >
                   Criar Sala
                 </button>

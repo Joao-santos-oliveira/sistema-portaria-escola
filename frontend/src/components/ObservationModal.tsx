@@ -44,30 +44,31 @@ export function ObservationModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-100">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-base font-semibold text-slate-900">
+    <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-md w-full p-5 sm:p-6 pb-safe shadow-2xl border border-slate-100 max-h-[90dvh] overflow-y-auto">
+        <div className="w-10 h-1 rounded-full bg-slate-200 mx-auto mb-3 sm:hidden" />
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-slate-900">
               Observação na Planilha de Auditoria
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 mt-0.5 truncate">
               {studentLabel} • {timeLabel}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-700"
+            className="p-2 -mr-1 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1.5">
-              Sugestões rápidas (1 clique)
+            <label className="block text-xs font-semibold text-slate-600 mb-2">
+              Sugestões rápidas (1 toque)
             </label>
             <div className="flex flex-wrap gap-1.5">
               {QUICK_SUGGESTIONS.map((item) => (
@@ -75,7 +76,7 @@ export function ObservationModal({
                   key={item}
                   type="button"
                   onClick={() => setText(item)}
-                  className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-ces-greenLight hover:text-ces-greenDark transition-colors text-left"
+                  className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-ces-greenLight hover:text-ces-greenDark active:scale-[0.99] transition-all text-left touch-manipulation"
                 >
                   {item}
                 </button>
@@ -84,7 +85,7 @@ export function ObservationModal({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">
+            <label className="block text-xs font-semibold text-slate-600 mb-1.5">
               Texto da observação (aparece na tela e na planilha Excel/CSV)
             </label>
             <textarea
@@ -92,37 +93,37 @@ export function ObservationModal({
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder="Digite qualquer justificativa, recado do responsável ou ocorrência..."
-              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-400 focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-base sm:text-sm text-slate-900 focus:border-slate-400 focus:outline-none"
             />
           </div>
 
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2 pb-2 sm:pb-0">
             {text ? (
               <button
                 type="button"
                 onClick={() => setText('')}
-                className="text-xs text-rose-600 hover:underline"
+                className="py-2 text-xs font-semibold text-rose-600 hover:underline text-center sm:text-left"
               >
                 Limpar observação
               </button>
             ) : (
-              <span />
+              <span className="hidden sm:inline" />
             )}
 
-            <div className="flex gap-2">
+            <div className="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-xl px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                className="min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 sm:border-0 px-4 py-2.5 sm:py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-xl bg-ces-green px-4 py-2 text-xs font-semibold text-white hover:bg-ces-greenDark disabled:opacity-50"
+                className="min-h-[42px] sm:min-h-0 rounded-xl bg-ces-green px-4 py-2.5 sm:py-2 text-xs font-bold text-white hover:bg-ces-greenDark disabled:opacity-50"
               >
-                {saving ? 'Salvando...' : 'Salvar observação'}
+                {saving ? 'Salvando...' : 'Salvar'}
               </button>
             </div>
           </div>

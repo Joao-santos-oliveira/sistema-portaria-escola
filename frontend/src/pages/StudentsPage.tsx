@@ -109,7 +109,6 @@ export function StudentsPage() {
     loadData();
   }, [loadData]);
 
-  // Construir mapa de todas as pastas de turmas (Ed. Infantil -> 3º EM + subturmas existentes)
   const { stagesWithFolders, allStudentsByClass } = useMemo(() => {
     const byClass = new Map<string, Student[]>();
     for (const cls of ALL_STANDARD_CLASSES) {
@@ -156,7 +155,6 @@ export function StudentsPage() {
     return { stagesWithFolders: stages, allStudentsByClass: byClass };
   }, [students, selectedStage]);
 
-  // Resultados de busca global quando o usuário pesquisa fora de uma pasta específica
   const globalSearchMatches = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return [];
@@ -339,31 +337,31 @@ export function StudentsPage() {
   const totalWithCard = students.filter((s) => Boolean(s.card_uid)).length;
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-5 sm:space-y-8">
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-slate-900 text-white px-4 py-2.5 text-xs font-medium shadow-lg flex items-center gap-3">
+        <div className="fixed bottom-20 md:bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 rounded-xl bg-slate-900 text-white px-4 py-3 text-xs font-medium shadow-xl flex items-center justify-between gap-3">
           <span>{toast}</span>
           <button
             onClick={() => setToast(null)}
-            className="text-slate-400 hover:text-white"
+            className="text-slate-400 hover:text-white p-0.5"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
       {/* Cabeçalho */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 sm:gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500">
             {students.length} matriculados • {totalWithCard} com cartão RFID vinculado
           </p>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mt-1">
             Pastas de Turmas & Cartões
           </h1>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-2.5 w-full sm:w-auto">
           <input
             ref={fileInputRef}
             type="file"
@@ -373,33 +371,35 @@ export function StudentsPage() {
           />
           <button
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+            className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors touch-manipulation"
           >
-            <Upload className="h-3.5 w-3.5" />
-            Importar CSV
+            <Upload className="h-3.5 w-3.5 shrink-0" />
+            <span>Importar CSV</span>
           </button>
           <button
             onClick={() => openCreateModal()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-ces-green px-4 py-2.5 text-xs font-semibold text-white hover:bg-ces-greenDark transition-colors"
+            className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-ces-green px-4 py-2.5 text-xs font-bold text-white hover:bg-ces-greenDark transition-colors touch-manipulation"
           >
-            <Plus className="h-4 w-4" />
-            Novo Aluno
+            <Plus className="h-4 w-4 shrink-0" />
+            <span>Novo Aluno</span>
           </button>
         </div>
       </div>
 
-      {/* Aviso sutil de cartões recém-lidos aguardando vínculo */}
+      {/* Aviso de cartões recém-lidos aguardando vínculo */}
       {unknownCards.length > 0 && (
-        <div className="rounded-2xl bg-amber-50/70 border border-amber-200/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 text-amber-900">
-            <Radio className="h-3.5 w-3.5 text-amber-600" />
-            <span>Cartões recém-lidos na portaria sem aluno:</span>
+        <div className="rounded-2xl bg-amber-50/80 border border-amber-200/80 p-3.5 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+          <div className="space-y-2 sm:space-y-0 sm:flex sm:flex-wrap sm:items-center sm:gap-2 text-amber-900">
+            <div className="flex items-center gap-2 font-semibold">
+              <Radio className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+              <span>Cartões recém-lidos sem aluno:</span>
+            </div>
             <div className="flex flex-wrap gap-1.5">
               {unknownCards.slice(0, 5).map((u) => (
                 <button
                   key={u.id}
                   onClick={() => openCreateModal(undefined, u.card_uid)}
-                  className="rounded-lg bg-white border border-amber-200 px-2.5 py-1 font-mono font-semibold text-slate-800 hover:border-slate-400 transition-colors"
+                  className="min-h-[34px] sm:min-h-0 rounded-xl sm:rounded-lg bg-white border border-amber-200 px-2.5 py-1 font-mono font-semibold text-slate-800 hover:border-slate-400 active:bg-amber-100 transition-colors touch-manipulation"
                 >
                   {u.card_uid}{' '}
                   <span className="font-sans font-normal text-slate-400">
@@ -410,7 +410,7 @@ export function StudentsPage() {
             </div>
           </div>
           <span className="text-[11px] text-amber-800">
-            Clique no código para cadastrar
+            Toque no código para vincular
           </span>
         </div>
       )}
@@ -419,27 +419,27 @@ export function StudentsPage() {
       {/* MODO 1: DENTRO DE UMA PASTA DE TURMA ABERTA                         */}
       {/* =================================================================== */}
       {openedFolderClass ? (
-        <div className="space-y-5">
+        <div className="space-y-4 sm:space-y-5">
           {/* Breadcrumb + Busca dentro da pasta */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200/80 p-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-4">
             <div className="flex items-center gap-3">
               <button
                 onClick={() => {
                   setOpenedFolderClass(null);
                   setSearch('');
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                className="min-h-[38px] sm:min-h-0 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 active:bg-slate-100 transition-colors touch-manipulation"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Pastas
               </button>
-              <div className="flex items-center gap-2">
-                <FolderOpen className="h-5 w-5 text-ces-green" />
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 leading-none">
+              <div className="flex items-center gap-2 min-w-0">
+                <FolderOpen className="h-5 w-5 text-ces-green shrink-0" />
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900 leading-none truncate">
                     {openedFolderClass}
                   </h2>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
+                  <p className="text-[11px] text-slate-400 mt-0.5 truncate">
                     {
                       SCHOOL_STAGES.find(
                         (s) => s.id === inferStageForClass(openedFolderClass)
@@ -450,20 +450,20 @@ export function StudentsPage() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-2.5">
               <div className="relative flex-1 sm:w-56">
-                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder={`Buscar em ${openedFolderClass}...`}
-                  className="w-full rounded-xl bg-slate-50 border border-slate-200 pl-9 pr-3 py-1.5 text-xs focus:bg-white focus:border-slate-400 focus:outline-none"
+                  className="w-full min-h-[40px] sm:min-h-0 rounded-xl bg-slate-50 border border-slate-200 pl-9 pr-3 py-2 sm:py-1.5 text-base sm:text-xs focus:bg-white focus:border-slate-400 focus:outline-none"
                 />
               </div>
               <button
                 onClick={() => openCreateModal(openedFolderClass)}
-                className="inline-flex items-center gap-1 rounded-xl bg-ces-green px-3.5 py-2 text-xs font-semibold text-white hover:bg-ces-greenDark shrink-0"
+                className="min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-ces-green px-3.5 py-2 text-xs font-bold text-white hover:bg-ces-greenDark shrink-0 touch-manipulation"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Adicionar à turma
@@ -474,14 +474,14 @@ export function StudentsPage() {
           {/* Lista de Alunos da Pasta */}
           <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
             {openedFolderStudents.length === 0 ? (
-              <div className="py-16 px-4 text-center">
+              <div className="py-14 px-4 text-center">
                 <FolderOpen className="h-9 w-9 text-slate-300 mx-auto mb-2" />
                 <p className="text-sm font-medium text-slate-600">
                   Esta pasta ainda não possui alunos cadastrados.
                 </p>
                 <button
                   onClick={() => openCreateModal(openedFolderClass)}
-                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-ces-green px-4 py-2 text-xs font-semibold text-white hover:bg-ces-greenDark"
+                  className="mt-3 min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-ces-green px-4 py-2 text-xs font-bold text-white hover:bg-ces-greenDark"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Cadastrar primeiro aluno em {openedFolderClass}
@@ -492,12 +492,12 @@ export function StudentsPage() {
                 {openedFolderStudents.map((st) => (
                   <div
                     key={st.id}
-                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/60 transition-colors"
+                    className="p-4 sm:px-5 sm:py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/60 transition-colors"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span
-                          className={`text-sm font-semibold ${
+                          className={`text-sm font-bold sm:font-semibold ${
                             st.is_active
                               ? 'text-slate-900'
                               : 'text-slate-400 line-through'
@@ -511,28 +511,28 @@ export function StudentsPage() {
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-slate-400 mt-0.5">
+                      <p className="text-xs text-slate-400 mt-0.5 break-words">
                         Matrícula <span className="font-mono">{st.enrollment_code}</span>
                         {st.guardians.length > 0 &&
                           ` • Resp.: ${st.guardians[0].full_name} (${st.guardians[0].phone})`}
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-3 shrink-0">
+                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-1 sm:pt-0 border-t sm:border-t-0 border-slate-100">
                       {st.card_uid ? (
                         <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-xs font-medium text-slate-700">
                           <CreditCard className="h-3.5 w-3.5 text-ces-green" />
                           {st.card_uid}
                         </span>
                       ) : (
-                        <span className="text-xs text-amber-600 font-medium">
-                          Sem cartão
+                        <span className="text-xs text-amber-600 font-semibold">
+                          Sem cartão RFID
                         </span>
                       )}
 
                       <button
                         onClick={() => openEditModal(st)}
-                        className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-slate-300 hover:bg-slate-50 transition-colors"
+                        className="min-h-[36px] sm:min-h-0 rounded-xl sm:rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-slate-300 active:bg-slate-100 transition-colors touch-manipulation"
                       >
                         Editar / Cartão
                       </button>
@@ -545,25 +545,25 @@ export function StudentsPage() {
         </div>
       ) : (
         /* ================================================================= */
-        /* MODO 2: VISÃO DE BLOCOS / PASTAS POR SEGMENTO (ED. INFANTIL–3º EM)*/
+        /* MODO 2: VISÃO DE BLOCOS / PASTAS POR SEGMENTO                     */
         /* ================================================================= */
         <>
-          {/* Filtro por Segmento + Busca Global */}
+          {/* Filtro por Segmento (scroll horizontal suave no mobile) + Busca Global */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="inline-flex flex-wrap rounded-xl bg-slate-100/90 p-1 gap-0.5 self-start">
+            <div className="flex overflow-x-auto no-scrollbar rounded-xl bg-slate-100/90 p-1 gap-1 w-full lg:w-auto">
               {(
                 [
-                  { id: 'ALL', label: 'Todos os Segmentos' },
+                  { id: 'ALL', label: 'Todos' },
                   { id: 'INFANTIL', label: 'Ed. Infantil' },
-                  { id: 'FUND_I', label: 'Fundamental I' },
-                  { id: 'FUND_II', label: 'Fundamental II' },
+                  { id: 'FUND_I', label: 'Fund. I' },
+                  { id: 'FUND_II', label: 'Fund. II' },
                   { id: 'MEDIO', label: 'Ensino Médio' },
                 ] as { id: StageId; label: string }[]
               ).map((tab) => (
                 <button
                   key={tab.id}
                   onClick={() => setSelectedStage(tab.id)}
-                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                  className={`shrink-0 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs font-semibold transition-all whitespace-nowrap touch-manipulation ${
                     selectedStage === tab.id
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-500 hover:text-slate-900'
@@ -574,19 +574,19 @@ export function StudentsPage() {
               ))}
             </div>
 
-            <div className="relative sm:w-72">
-              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <div className="relative w-full lg:w-72">
+              <Search className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Pesquisar aluno em todas as pastas..."
-                className="w-full rounded-xl bg-white border border-slate-200 pl-9 pr-8 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+                className="w-full min-h-[42px] sm:min-h-0 rounded-xl bg-white border border-slate-200 pl-9 pr-8 py-2 text-base sm:text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
               />
               {search && (
                 <button
                   onClick={() => setSearch('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -594,10 +594,9 @@ export function StudentsPage() {
             </div>
           </div>
 
-          {/* Se houver pesquisa global digitada, mostra resultados diretos */}
           {search.trim() !== '' ? (
             <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
-              <div className="px-5 py-3 border-b border-slate-100 text-xs text-slate-500">
+              <div className="px-4 sm:px-5 py-3 border-b border-slate-100 text-xs text-slate-500">
                 {globalSearchMatches.length} resultado(s) para "{search}"
               </div>
               {globalSearchMatches.length === 0 ? (
@@ -609,13 +608,13 @@ export function StudentsPage() {
                   {globalSearchMatches.map((st) => (
                     <div
                       key={st.id}
-                      className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50/60"
+                      className="p-4 sm:px-5 sm:py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 hover:bg-slate-50/60"
                     >
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900">
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold sm:font-semibold text-slate-900">
                           {st.full_name}
                         </p>
-                        <p className="text-xs text-slate-400">
+                        <p className="text-xs text-slate-400 mt-0.5">
                           Pasta:{' '}
                           <button
                             onClick={() => {
@@ -629,13 +628,13 @@ export function StudentsPage() {
                           • Matrícula {st.enrollment_code}
                         </p>
                       </div>
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center justify-between sm:justify-end gap-3 pt-1 sm:pt-0">
                         <span className="font-mono text-xs text-slate-500">
                           {st.card_uid || 'Sem cartão'}
                         </span>
                         <button
                           onClick={() => openEditModal(st)}
-                          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          className="min-h-[36px] sm:min-h-0 rounded-xl sm:rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 touch-manipulation"
                         >
                           Editar
                         </button>
@@ -650,12 +649,12 @@ export function StudentsPage() {
               Carregando pastas escolares...
             </p>
           ) : (
-            /* GRID DE BLOCOS EM ESTILO DE PASTAS */
-            <div className="space-y-9">
+            /* GRID DE BLOCOS EM ESTILO DE PASTAS (2 colunas no celular, 4 no desktop) */
+            <div className="space-y-7 sm:space-y-9">
               {stagesWithFolders.map((stage) => {
                 const theme = STAGE_FOLDER_THEME[stage.id];
                 return (
-                  <section key={stage.id} className="space-y-3.5">
+                  <section key={stage.id} className="space-y-3">
                     <div className="flex items-center justify-between px-1">
                       <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                         {stage.label}
@@ -666,7 +665,7 @@ export function StudentsPage() {
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                       {stage.folders.map((folder) => {
                         const cardPct =
                           folder.totalCount > 0
@@ -685,19 +684,18 @@ export function StudentsPage() {
                               if (e.key === 'Enter')
                                 setOpenedFolderClass(folder.className);
                             }}
-                            className="group relative bg-white rounded-2xl border border-slate-200/85 p-5 pt-6 hover:border-slate-300 hover:shadow-md hover:-translate-y-0.5 transition-all cursor-pointer flex flex-col justify-between"
+                            className="group relative bg-white rounded-2xl border border-slate-200/85 p-3.5 sm:p-5 pt-5 sm:pt-6 hover:border-slate-300 hover:shadow-md active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between touch-manipulation"
                           >
-                            {/* Aba visual superior estilo Pasta */}
                             <div
-                              className={`absolute top-0 left-5 h-1.5 w-12 rounded-b-md ${theme.tabAccent}`}
+                              className={`absolute top-0 left-4 sm:left-5 h-1.5 w-10 sm:w-12 rounded-b-md ${theme.tabAccent}`}
                             />
 
                             <div>
                               <div className="flex items-start justify-between gap-2">
                                 <div
-                                  className={`h-11 w-11 rounded-2xl ${theme.iconBg} ${theme.iconColor} flex items-center justify-center transition-transform group-hover:scale-105`}
+                                  className={`h-9 w-9 sm:h-11 sm:w-11 rounded-xl sm:rounded-2xl ${theme.iconBg} ${theme.iconColor} flex items-center justify-center`}
                                 >
-                                  <Folder className="h-5 w-5 fill-current/15" />
+                                  <Folder className="h-4 w-4 sm:h-5 sm:w-5 fill-current/15" />
                                 </div>
 
                                 <button
@@ -707,21 +705,21 @@ export function StudentsPage() {
                                     openCreateModal(folder.className);
                                   }}
                                   title={`Adicionar aluno em ${folder.className}`}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+                                  className="p-2 -mr-1 -mt-1 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 transition-colors"
                                 >
                                   <Plus className="h-4 w-4" />
                                 </button>
                               </div>
 
-                              <h3 className="mt-4 text-base font-bold text-slate-900 group-hover:text-ces-green transition-colors">
+                              <h3 className="mt-3 sm:mt-4 text-sm sm:text-base font-bold text-slate-900 group-hover:text-ces-green transition-colors leading-snug">
                                 {folder.className}
                               </h3>
 
-                              <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500">
-                                <Users className="h-3.5 w-3.5 text-slate-400" />
-                                <span>
+                              <div className="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
+                                <Users className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                                <span className="truncate">
                                   {folder.totalCount === 0
-                                    ? 'Pasta vazia'
+                                    ? 'Vazia'
                                     : `${folder.totalCount} aluno${
                                         folder.totalCount === 1 ? '' : 's'
                                       }`}
@@ -729,12 +727,11 @@ export function StudentsPage() {
                               </div>
                             </div>
 
-                            {/* Rodapé do Bloco: Status de Cartões RFID */}
-                            <div className="mt-4 pt-3 border-t border-slate-100">
-                              <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1.5">
+                            <div className="mt-3.5 sm:mt-4 pt-2.5 sm:pt-3 border-t border-slate-100">
+                              <div className="flex items-center justify-between text-[10px] sm:text-[11px] text-slate-400 mb-1.5">
                                 <span className="inline-flex items-center gap-1">
-                                  <CreditCard className="h-3 w-3" />
-                                  Cartões RFID
+                                  <CreditCard className="h-3 w-3 shrink-0" />
+                                  RFID
                                 </span>
                                 <span className="font-medium text-slate-600">
                                   {folder.cardsLinked}/{folder.totalCount}
@@ -763,25 +760,26 @@ export function StudentsPage() {
         </>
       )}
 
-      {/* Modal Minimalista: Criar / Editar Aluno & Cartão */}
+      {/* Modal Criar / Editar Aluno & Cartão (Bottom Sheet no mobile) */}
       {showModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-100 my-8">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-5 sm:p-6 pb-safe shadow-2xl border border-slate-100 max-h-[92dvh] overflow-y-auto">
+            <div className="w-10 h-1 rounded-full bg-slate-200 mx-auto mb-3 sm:hidden" />
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">
+              <h3 className="text-base font-bold text-slate-900">
                 {editingStudent ? 'Editar aluno e cartão' : 'Novo aluno'}
               </h3>
               <button
                 onClick={() => setShowModal(false)}
-                className="text-slate-400 hover:text-slate-700"
+                className="p-2 -mr-1 rounded-xl text-slate-400 hover:text-slate-700"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveStudent} className="mt-5 space-y-4">
+            <form onSubmit={handleSaveStudent} className="mt-4 sm:mt-5 space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
                   Nome completo
                 </label>
                 <input
@@ -789,13 +787,13 @@ export function StudentsPage() {
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-slate-400 focus:outline-none"
+                  className="w-full min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 px-3.5 py-2 text-base sm:text-sm focus:border-slate-400 focus:outline-none"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
                     Matrícula
                   </label>
                   <input
@@ -803,19 +801,19 @@ export function StudentsPage() {
                     required
                     value={enrollmentCode}
                     onChange={(e) => setEnrollmentCode(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono focus:border-slate-400 focus:outline-none"
+                    className="w-full min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 px-3.5 py-2 text-base sm:text-sm font-mono focus:border-slate-400 focus:outline-none"
                   />
                 </div>
 
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-medium text-slate-600">
+                    <label className="block text-xs font-semibold text-slate-600">
                       Pasta / Turma
                     </label>
                     <button
                       type="button"
                       onClick={() => setCustomClassMode((v) => !v)}
-                      className="text-[11px] text-slate-400 hover:text-slate-700"
+                      className="text-[11px] font-semibold text-ces-green hover:underline"
                     >
                       {customClassMode ? 'Lista padrão' : 'Subturma (A/B)'}
                     </button>
@@ -828,13 +826,13 @@ export function StudentsPage() {
                       value={gradeClass}
                       onChange={(e) => setGradeClass(e.target.value)}
                       placeholder="Ex.: 1º Ano EM B"
-                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-slate-400 focus:outline-none"
+                      className="w-full min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 px-3.5 py-2 text-base sm:text-sm focus:border-slate-400 focus:outline-none"
                     />
                   ) : (
                     <select
                       value={gradeClass}
                       onChange={(e) => setGradeClass(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white focus:border-slate-400 focus:outline-none"
+                      className="w-full min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-sm bg-white focus:border-slate-400 focus:outline-none"
                     >
                       {SCHOOL_STAGES.map((stage) => (
                         <optgroup key={stage.id} label={stage.label}>
@@ -852,16 +850,16 @@ export function StudentsPage() {
 
               {/* Cartão RFID */}
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-medium text-slate-600">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-slate-600">
                     Cartão RFID 125 kHz (opcional)
                   </label>
                   <button
                     type="button"
                     onClick={refreshLatestCard}
-                    className="text-xs font-medium text-ces-green hover:underline"
+                    className="text-xs font-bold text-ces-green hover:underline"
                   >
-                    Capturar último cartão lido
+                    Capturar último lido
                   </button>
                 </div>
                 <div className="flex gap-2">
@@ -869,14 +867,14 @@ export function StudentsPage() {
                     type="text"
                     value={cardUid}
                     onChange={(e) => setCardUid(e.target.value)}
-                    placeholder="Ex.: 0005432198 ou 00:52:E3:86"
-                    className="flex-1 rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono focus:border-slate-400 focus:outline-none"
+                    placeholder="Ex.: 0005432198"
+                    className="flex-1 min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 px-3.5 py-2 text-base sm:text-sm font-mono focus:border-slate-400 focus:outline-none"
                   />
                   {cardUid && (
                     <button
                       type="button"
                       onClick={() => setCardUid('')}
-                      className="rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-500 hover:bg-slate-50"
+                      className="min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-50"
                     >
                       Limpar
                     </button>
@@ -884,23 +882,23 @@ export function StudentsPage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-6 pt-1">
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3 sm:gap-6 pt-1">
+                <label className="inline-flex items-center gap-2.5 text-xs font-medium text-slate-700 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={isActive}
                     onChange={(e) => setIsActive(e.target.checked)}
-                    className="rounded border-slate-300 text-ces-green focus:ring-ces-green"
+                    className="h-4 w-4 rounded border-slate-300 text-ces-green focus:ring-ces-green"
                   />
                   Matrícula ativa
                 </label>
 
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <label className="inline-flex items-center gap-2.5 text-xs font-medium text-slate-700 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={notifyGuardians}
                     onChange={(e) => setNotifyGuardians(e.target.checked)}
-                    className="rounded border-slate-300 text-ces-green focus:ring-ces-green"
+                    className="h-4 w-4 rounded border-slate-300 text-ces-green focus:ring-ces-green"
                   />
                   Notificar responsável via Webhook
                 </label>
@@ -908,7 +906,7 @@ export function StudentsPage() {
 
               {/* Responsável */}
               <div className="pt-3 border-t border-slate-100 space-y-2.5">
-                <p className="text-xs font-medium text-slate-500">
+                <p className="text-xs font-semibold text-slate-500">
                   Responsável (opcional)
                 </p>
 
@@ -917,17 +915,17 @@ export function StudentsPage() {
                     {editingStudent.guardians.map((g) => (
                       <div
                         key={g.id}
-                        className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs"
+                        className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2.5 text-xs"
                       >
-                        <span className="text-slate-700">
+                        <span className="text-slate-700 truncate pr-2">
                           <strong>{g.full_name}</strong> • {g.phone}
                         </span>
                         <button
                           type="button"
                           onClick={() => handleRemoveGuardian(g.id)}
-                          className="text-slate-400 hover:text-rose-600"
+                          className="p-1 text-slate-400 hover:text-rose-600 shrink-0"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                     ))}
@@ -940,20 +938,20 @@ export function StudentsPage() {
                     value={gName}
                     onChange={(e) => setGName(e.target.value)}
                     placeholder="Nome do responsável"
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-slate-400 focus:outline-none"
+                    className="min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-xs focus:border-slate-400 focus:outline-none"
                   />
                   <input
-                    type="text"
+                    type="tel"
                     value={gPhone}
                     onChange={(e) => setGPhone(e.target.value)}
                     placeholder="(37) 99999-0000"
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-slate-400 focus:outline-none"
+                    className="min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-xs focus:border-slate-400 focus:outline-none"
                   />
                   {editingStudent ? (
                     <button
                       type="button"
                       onClick={handleAddGuardian}
-                      className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      className="min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                     >
                       + Adicionar contato
                     </button>
@@ -963,23 +961,23 @@ export function StudentsPage() {
                       value={gRel}
                       onChange={(e) => setGRel(e.target.value)}
                       placeholder="Parentesco"
-                      className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-slate-400 focus:outline-none"
+                      className="min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-xs focus:border-slate-400 focus:outline-none"
                     />
                   )}
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-4 border-t border-slate-100">
+              <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2 pt-4 pb-2 sm:pb-0 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setShowModal(false)}
-                  className="rounded-xl px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                  className="min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 sm:border-0 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-ces-green px-5 py-2 text-xs font-semibold text-white hover:bg-ces-greenDark"
+                  className="min-h-[44px] sm:min-h-0 rounded-xl bg-ces-green px-5 py-2 text-xs font-bold text-white hover:bg-ces-greenDark"
                 >
                   Salvar
                 </button>
