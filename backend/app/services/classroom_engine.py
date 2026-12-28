@@ -222,8 +222,9 @@ async def seed_demo_classroom_schedules(db: AsyncSession, salas: Sequence[Sala])
         (time(7, 0), time(7, 50), "Língua Portuguesa", "Profª. Ana Paula"),
         (time(7, 50), time(8, 40), "Matemática", "Prof. Marcos Vinícius"),
         (time(8, 40), time(9, 30), "Ciências / Natureza", "Profª. Juliana"),
-        (time(9, 50), time(10, 40), "História & Cooperativismo", "Prof. Eduardo"),
-        (time(10, 40), time(11, 30), "Geografia", "Profª. Camila"),
+        (time(9, 45), time(10, 35), "História & Cooperativismo", "Prof. Eduardo"),
+        (time(10, 35), time(11, 25), "Geografia", "Profª. Camila"),
+        (time(11, 25), time(12, 15), "Inglês", "Profª. Beatriz"),
     ]
     for sala in salas:
         if not sala.turma_padrao:

@@ -64,8 +64,9 @@ const DEFAULT_MORNING_SLOTS = [
   { inicio: '07:00', fim: '07:50', label: '1º Horário' },
   { inicio: '07:50', fim: '08:40', label: '2º Horário' },
   { inicio: '08:40', fim: '09:30', label: '3º Horário' },
-  { inicio: '09:50', fim: '10:40', label: '4º Horário' },
-  { inicio: '10:40', fim: '11:30', label: '5º Horário' },
+  { inicio: '09:45', fim: '10:35', label: '4º Horário' },
+  { inicio: '10:35', fim: '11:25', label: '5º Horário' },
+  { inicio: '11:25', fim: '12:15', label: '6º Horário' },
 ];
 
 const DEFAULT_AFTERNOON_SLOTS = [
@@ -399,7 +400,7 @@ export function ClassroomsPage({
     () =>
       turmaGradesToday.find(
         (g) => g.hora_inicio.slice(0, 5) <= hhmm && hhmm <= g.hora_fim.slice(0, 5)
-      ) || turmaGradesToday[0] || null,
+      ) || null,
     [turmaGradesToday, hhmm]
   );
 
@@ -891,7 +892,9 @@ export function ClassroomsPage({
               </span>
               <span className="text-xs text-slate-600">
                 Disciplina ativa:{' '}
-                <strong className="text-[#14532D]">{effectiveDisciplina}</strong>
+                <strong className={currentSlot || overrideDisciplina.trim() ? 'text-[#14532D]' : 'text-amber-700'}>
+                  {effectiveDisciplina}
+                </strong>
               </span>
             </div>
 
@@ -918,7 +921,7 @@ export function ClassroomsPage({
                     <Clock className="h-3.5 w-3.5 text-slate-500" />
                     {currentSlot
                       ? `${currentSlot.hora_inicio.slice(0, 5)}–${currentSlot.hora_fim.slice(0, 5)}`
-                      : 'Livre'}
+                      : `${hhmm} (Sem aula)`}
                   </span>
                   <CustomSelect
                     className="flex-1"
@@ -931,7 +934,7 @@ export function ClassroomsPage({
                         value: '',
                         label: currentSlot
                           ? `Pela grade: ${currentSlot.disciplina}`
-                          : 'Sem aula prevista neste horário',
+                          : 'Horário sem aula prevista',
                       },
                       ...allDisciplineOptions,
                     ]}
@@ -1469,8 +1472,8 @@ export function ClassroomsPage({
                                 >
                                   {items.length === 0 ? (
                                     isSalaRole ? (
-                                      <div className="w-full h-full min-h-[68px] flex items-center justify-center text-xs text-slate-300">
-                                        —
+                                      <div className="w-full h-full min-h-[68px] rounded-xl bg-slate-50/70 border border-slate-100 flex items-center justify-center text-[11px] font-medium text-slate-400">
+                                        Sem aula
                                       </div>
                                     ) : (
                                       <button
@@ -1487,7 +1490,7 @@ export function ClassroomsPage({
                                       >
                                         <Plus className="h-4 w-4 opacity-60 group-hover:opacity-100" />
                                         <span className="text-[11px] font-medium">
-                                          Adicionar aula
+                                          Sem aula • Adicionar
                                         </span>
                                       </button>
                                     )
