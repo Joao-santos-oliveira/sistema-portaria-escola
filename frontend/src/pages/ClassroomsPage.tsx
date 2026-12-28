@@ -1408,7 +1408,7 @@ export function ClassroomsPage({
                   <table className="w-full border-collapse min-w-[920px]">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50">
-                        <th className="w-36 py-3.5 px-4 text-left text-xs font-bold uppercase tracking-wider text-slate-500 border-r border-slate-200">
+                        <th className="w-40 py-3.5 px-4 text-left text-xs font-bold uppercase tracking-wider text-slate-500 border-r border-slate-200 whitespace-nowrap">
                           Horário
                         </th>
                         {CALENDAR_DAYS.map((day) => {
@@ -1446,11 +1446,11 @@ export function ClassroomsPage({
                         return (
                           <tr key={slotKey} className="divide-x divide-slate-200">
                             {/* Coluna do Horário */}
-                            <td className="py-4 px-4 bg-slate-50/60 align-top">
+                            <td className="py-4 px-4 bg-slate-50/70 align-middle whitespace-nowrap">
                               <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
                                 {idx + 1}º Horário
                               </span>
-                              <span className="mt-1 block font-mono text-sm font-bold text-slate-800">
+                              <span className="mt-0.5 block font-mono text-xs sm:text-sm font-bold text-slate-800">
                                 {slot.inicio} – {slot.fim}
                               </span>
                             </td>
@@ -1507,7 +1507,7 @@ export function ClassroomsPage({
                                           >
                                             <div className="flex items-start justify-between gap-2">
                                               <p
-                                                className={`text-xs font-bold leading-snug ${pal.title}`}
+                                                className={`text-sm font-bold leading-snug ${pal.title}`}
                                               >
                                                 {g.disciplina}
                                               </p>
@@ -1526,23 +1526,23 @@ export function ClassroomsPage({
                                             </div>
 
                                             {g.professor_nome && (
-                                              <p className="mt-1 text-[11px] text-slate-600 truncate">
+                                              <p className="mt-1 text-xs text-slate-600 truncate">
                                                 {g.professor_nome}
                                               </p>
                                             )}
 
-                                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                                               <span
-                                                className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-bold ${pal.pill}`}
+                                                className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-semibold ${pal.pill}`}
                                               >
-                                                {g.sala_codigo?.toUpperCase() ||
-                                                  `SALA ${g.sala_id}`}
+                                                {SPECIAL_SHARED_ROOMS.find((sp) =>
+                                                  matchesSpecialRoomFilter(
+                                                    sp.codigo,
+                                                    g.sala_codigo,
+                                                    g.sala_nome
+                                                  )
+                                                )?.filterLabel || g.turma}
                                               </span>
-                                              {g.siga_diario_id && (
-                                                <span className="inline-block rounded-md bg-white/80 border border-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 truncate max-w-[110px]">
-                                                  {g.siga_diario_id}
-                                                </span>
-                                              )}
                                             </div>
                                           </div>
                                         );
