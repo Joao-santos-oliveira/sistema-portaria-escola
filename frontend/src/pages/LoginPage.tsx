@@ -91,43 +91,6 @@ export function LoginPage() {
               {loading ? 'Entrando...' : 'Entrar'}
             </button>
           </form>
-
-          {/* Atalho rápido de perfis no ambiente de demonstração */}
-          <div className="mt-6 pt-5 border-t border-slate-100 space-y-2">
-            <p className="text-[11px] font-medium text-slate-400 text-center">
-              Perfis pré-configurados neste ambiente:
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setEmail('portaria@cooperativaeducacionalsarom.com');
-                  setPassword('Sarom@2026!');
-                }}
-                className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
-                  email.startsWith('portaria@')
-                    ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                Diretoria / Portaria
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setEmail('salas@cooperativaeducacionalsarom.com');
-                  setPassword('Salas@2026!');
-                }}
-                className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
-                  email.startsWith('salas@')
-                    ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                Salas de Aula (Restrito)
-              </button>
-            </div>
-          </div>
         </div>
       </div>
     </div>
