@@ -346,7 +346,10 @@ async def ingest_classroom_readings(
                     student_name=st_existing.full_name if st_existing else None,
                     student_grade_class=st_existing.grade_class if st_existing else None,
                     grade_horaria_id=existing_ev.grade_horaria_id,
-                    disciplina=gr_existing.disciplina if gr_existing else None,
+                    disciplina=(
+                        existing_ev.disciplina_efetiva
+                        or (gr_existing.disciplina if gr_existing else None)
+                    ),
                     occurred_at=existing_ev.occurred_at,
                     siga_queued=False,
                     detail="Evento já processado anteriormente (idempotência de rede).",
@@ -407,6 +410,16 @@ async def ingest_classroom_readings(
                 grades_day, target_turma, occ_local
             )
 
+            # Se estiver fora do horário da grade (ex.: 17h / contraturno / reposição),
+            # mas o professor selecionou explicitamente a disciplina da aula,
+            # registra presença válida NESSA disciplina sem puxar matéria errada da manhã!
+            if (
+                att_status == PresencaAulaStatus.UNSCHEDULED_SLOT
+                and item.override_disciplina
+                and item.override_disciplina.strip()
+            ):
+                att_status = PresencaAulaStatus.PRESENT
+
             # Validação explícita contra a turma ativa selecionada no terminal da sala
             if (
                 item.active_turma
@@ -427,25 +440,57 @@ async def ingest_classroom_readings(
                     )
                     obs_notes.append(result_detail)
 
-        # 2. Idempotência funcional por aula/dia: se o aluno já tem presença válida registrada
-        #    nessa mesma (grade_horaria_id, school_date), não duplica registro nem chamada SIGA!
+        override_clean = (
+            item.override_disciplina.strip()
+            if item.override_disciplina and item.override_disciplina.strip()
+            else None
+        )
+        effective_disc = override_clean or (
+            matched_grade.disciplina if matched_grade else None
+        )
+        effective_turma = (
+            item.active_turma.strip()
+            if item.active_turma and item.active_turma.strip()
+            else (
+                matched_grade.turma
+                if matched_grade
+                else (student.grade_class if student else None)
+            )
+        )
+
+        # 2. Idempotência funcional por aula/disciplina/dia: evita duplicar presença
+        #    tanto em aulas regulares da grade quanto em aulas extras/substituições.
         if (
             student is not None
-            and matched_grade is not None
             and att_status in (PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE)
+            and (matched_grade is not None or effective_disc is not None)
         ):
-            existing_class_att = (
-                await db.execute(
-                    select(PresencaAula).where(
-                        PresencaAula.student_id == student.id,
-                        PresencaAula.grade_horaria_id == matched_grade.id,
-                        PresencaAula.school_date == school_dt,
-                        PresencaAula.status.in_(
-                            [PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE]
-                        ),
-                    )
+            dup_stmt = select(PresencaAula).where(
+                PresencaAula.student_id == student.id,
+                PresencaAula.school_date == school_dt,
+                PresencaAula.status.in_(
+                    [PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE]
+                ),
+            )
+            if matched_grade is not None:
+                dup_stmt = dup_stmt.where(
+                    PresencaAula.grade_horaria_id == matched_grade.id
                 )
-            ).scalar_one_or_none()
+                if effective_disc:
+                    dup_stmt = dup_stmt.where(
+                        (PresencaAula.disciplina_efetiva == effective_disc)
+                        | (
+                            PresencaAula.disciplina_efetiva.is_(None)
+                            & (matched_grade.disciplina == effective_disc)
+                        )
+                    )
+            else:
+                dup_stmt = dup_stmt.where(
+                    PresencaAula.grade_horaria_id.is_(None),
+                    PresencaAula.disciplina_efetiva == effective_disc,
+                )
+
+            existing_class_att = (await db.execute(dup_stmt.limit(1))).scalar_one_or_none()
 
             if existing_class_att is not None:
                 duplicates_count += 1
@@ -462,12 +507,12 @@ async def ingest_classroom_readings(
                         student_id=student.id,
                         student_name=student.full_name,
                         student_grade_class=student.grade_class,
-                        grade_horaria_id=matched_grade.id,
-                        disciplina=matched_grade.disciplina,
+                        grade_horaria_id=matched_grade.id if matched_grade else None,
+                        disciplina=effective_disc,
                         occurred_at=existing_class_att.occurred_at,
                         siga_queued=False,
                         detail=(
-                            f"Presença já registrada nesta aula ({matched_grade.disciplina}) hoje."
+                            f"Presença já registrada nesta aula ({effective_disc or 'atual'}) hoje."
                         ),
                     )
                 )
@@ -479,20 +524,15 @@ async def ingest_classroom_readings(
             and att_status in (PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE)
         )
 
-        effective_disc = (
-            item.override_disciplina.strip()
-            if item.override_disciplina and item.override_disciplina.strip()
-            else (matched_grade.disciplina if matched_grade else None)
-        )
-        if (
-            item.override_disciplina
-            and item.override_disciplina.strip()
-            and matched_grade
-            and item.override_disciplina.strip() != matched_grade.disciplina
-        ):
-            obs_notes.append(
-                f"Disciplina alterada manualmente para {item.override_disciplina.strip()}"
-            )
+        if override_clean:
+            if matched_grade and override_clean != matched_grade.disciplina:
+                obs_notes.append(
+                    f"Disciplina alterada manualmente para {override_clean}"
+                )
+            elif matched_grade is None:
+                obs_notes.append(
+                    f"Aula fora do horário padrão da grade ({override_clean})"
+                )
 
         presenca = PresencaAula(
             sala_id=sala.id,
@@ -510,6 +550,8 @@ async def ingest_classroom_readings(
             siga_sync_status=(
                 SigaSyncStatus.PENDING if should_queue_siga else SigaSyncStatus.SKIPPED
             ),
+            disciplina_efetiva=effective_disc,
+            turma_efetiva=effective_turma,
             observacao=" | ".join(obs_notes) if obs_notes else None,
         )
         db.add(presenca)

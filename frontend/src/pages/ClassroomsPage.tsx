@@ -11,11 +11,14 @@ import {
   FileSpreadsheet,
   FileText,
   LayoutGrid,
+  Lock,
   MapPin,
   Plus,
   RefreshCw,
   RotateCw,
   Trash2,
+  Undo2,
+  Unlock,
   UserPlus,
   Users,
   X,
@@ -194,6 +197,10 @@ const SIGA_BADGE: Record<SigaSyncStatus, { label: string; cls: string }> = {
     label: 'Falha SIGA',
     cls: 'bg-rose-50 text-rose-700 border-rose-200',
   },
+  FAILED_REVIEW: {
+    label: 'Vínculo SIGA pendente',
+    cls: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
   SKIPPED: {
     label: 'Não aplicável',
     cls: 'bg-slate-50 text-slate-400 border-slate-200/70',
@@ -279,7 +286,7 @@ export function ClassroomsPage({
   ).padStart(2, '0')}`;
   const todayWeekday = now.getDay() === 0 ? 6 : now.getDay() - 1;
 
-  // Estado persistente da turma ativa
+  // Estado persistente e travado por computador da turma ativa
   const [activeTurma, setActiveTurma] = useState<string>(() => {
     try {
       return localStorage.getItem('ces_sarom_active_turma') || '6º Ano EF';
@@ -287,10 +294,23 @@ export function ClassroomsPage({
       return '6º Ano EF';
     }
   });
+  const [turmaLocked, setTurmaLocked] = useState<boolean>(() => {
+    try {
+      const savedLock = localStorage.getItem('ces_sarom_turma_locked');
+      if (savedLock !== null) return savedLock === 'true';
+      return Boolean(localStorage.getItem('ces_sarom_active_turma'));
+    } catch {
+      return false;
+    }
+  });
   const [overrideDisciplina, setOverrideDisciplina] = useState<string>('');
   const [allowOtherClasses, setAllowOtherClasses] = useState<boolean>(false);
   const [chamadaSubView, setChamadaSubView] = useState<ChamadaSubView>('leituras');
   const [chamadaSpecialRoomFilter, setChamadaSpecialRoomFilter] = useState<string>('');
+
+  // Modal de dupla confirmação para Desfazer Presença em Sala
+  const [undoTarget, setUndoTarget] = useState<PresencaAulaItem | null>(null);
+  const [undoingPresence, setUndoingPresence] = useState<boolean>(false);
 
   // Estado da resiliência offline (IndexedDB + Service Worker + Alerta híbrido)
   const [isOnline, setIsOnline] = useState<boolean>(() => navigator.onLine);
@@ -346,6 +366,7 @@ export function ClassroomsPage({
   // Modal Presença Manual em Sala (aluno sem cartão)
   const [showManualModal, setShowManualModal] = useState(false);
   const [manualStudentId, setManualStudentId] = useState<string>('');
+  const [manualDisciplina, setManualDisciplina] = useState<string>('');
   const [manualObs, setManualObs] = useState<string>('Aluno sem cartão RFID na sala');
 
   const isCoarsePointer =
@@ -358,15 +379,58 @@ export function ClassroomsPage({
     setTimeout(() => setToast((c) => (c === msg ? null : c)), 4500);
   };
 
+  // Restaura a turma fixada do IndexedDB caso o localStorage do navegador tenha sido limpo
+  useEffect(() => {
+    let hasLocal = false;
+    try {
+      hasLocal = Boolean(localStorage.getItem('ces_sarom_active_turma'));
+    } catch {
+      hasLocal = false;
+    }
+    if (!hasLocal) {
+      loadOfflineCache<string>('pinned_turma').then((cachedTurma) => {
+        if (cachedTurma) {
+          setActiveTurma(cachedTurma);
+          setGradeTurma(cachedTurma);
+          setTurmaLocked(true);
+          try {
+            localStorage.setItem('ces_sarom_active_turma', cachedTurma);
+            localStorage.setItem('ces_sarom_turma_locked', 'true');
+          } catch {
+            // ignore storage errors
+          }
+        }
+      });
+    } else {
+      saveOfflineCache('pinned_turma', activeTurma);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleToggleTurmaLock = (nextLocked: boolean) => {
+    setTurmaLocked(nextLocked);
+    try {
+      localStorage.setItem('ces_sarom_turma_locked', nextLocked ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
+    if (nextLocked) {
+      saveOfflineCache('pinned_turma', activeTurma);
+    }
+  };
+
   const handleSelectActiveTurma = (turma: string) => {
     setActiveTurma(turma);
     setGradeTurma(turma);
     setOverrideDisciplina('');
+    setTurmaLocked(true);
     try {
       localStorage.setItem('ces_sarom_active_turma', turma);
+      localStorage.setItem('ces_sarom_turma_locked', 'true');
     } catch {
       // ignore storage errors
     }
+    saveOfflineCache('pinned_turma', turma);
   };
 
   const turmaOptions: SelectOption[] = useMemo(
@@ -557,15 +621,23 @@ export function ClassroomsPage({
     [presencas, activeTurma, chamadaSpecialRoomFilter]
   );
 
-  const turmaValidStudentIds = useMemo(() => {
-    const ids = new Set<number>();
+  const turmaLatestValidPresenceByStudent = useMemo(() => {
+    const map = new Map<number, PresencaAulaItem>();
     for (const p of turmaPresencas) {
-      if (p.student_id && (p.status === 'PRESENT' || p.status === 'LATE')) {
-        ids.add(p.student_id);
+      if (
+        p.student_id &&
+        (p.status === 'PRESENT' || p.status === 'LATE') &&
+        !map.has(p.student_id)
+      ) {
+        map.set(p.student_id, p);
       }
     }
-    return ids;
+    return map;
   }, [turmaPresencas]);
+  const turmaValidStudentIds = useMemo(
+    () => new Set<number>(turmaLatestValidPresenceByStudent.keys()),
+    [turmaLatestValidPresenceByStudent]
+  );
 
   const turmaLateCount = useMemo(
     () => turmaPresencas.filter((p) => p.status === 'LATE').length,
@@ -829,25 +901,54 @@ export function ClassroomsPage({
     }
   };
 
+  const openManualPresenceModal = (preselectedStudentId?: number, defaultObs?: string) => {
+    if (preselectedStudentId) {
+      setManualStudentId(String(preselectedStudentId));
+    } else if (turmaStudents.length > 0 && !manualStudentId) {
+      setManualStudentId(String(turmaStudents[0].id));
+    }
+    setManualDisciplina(overrideDisciplina.trim() || currentSlot?.disciplina || '');
+    if (defaultObs) {
+      setManualObs(defaultObs);
+    }
+    setShowManualModal(true);
+  };
+
   const handleQuickManualPresence = async (
     studentId: number,
     studentTurma: string,
-    obsText = 'Presença confirmada manualmente pela coordenação/professor'
+    obsText = 'Presença confirmada manualmente pela coordenação/professor',
+    explicitDisciplina?: string
   ) => {
-    const targetGrade =
+    const activeSlotForStudent =
       allGrades.find(
-        (g) => g.turma === studentTurma && g.dia_semana === todayWeekday && g.is_active
-      ) ||
-      allGrades.find((g) => g.turma === studentTurma && g.is_active) ||
-      allGrades[0];
+        (g) =>
+          g.turma === studentTurma &&
+          g.dia_semana === todayWeekday &&
+          g.is_active &&
+          g.hora_inicio.slice(0, 5) <= hhmm &&
+          hhmm <= g.hora_fim.slice(0, 5)
+      ) || null;
 
-    if (!targetGrade) {
-      notify('Cadastre ao menos um horário na Grade Horária antes de lançar presença manual.');
+    const chosenDisc = (
+      explicitDisciplina ??
+      (studentTurma === activeTurma ? overrideDisciplina : '')
+    ).trim();
+
+    // Se estiver fora do horário regular (ex.: 17h) e nenhuma disciplina foi selecionada,
+    // abre o modal pré-selecionando o aluno para o professor escolher a matéria exata (nunca puxa aula das 07h!).
+    if (!activeSlotForStudent && !chosenDisc) {
+      if (studentTurma === activeTurma) {
+        openManualPresenceModal(studentId, obsText);
+        notify('Horário fora da grade: escolha a disciplina da aula para registrar a presença.');
+      } else {
+        notify(`Sem aula na grade agora (${hhmm}) para ${studentTurma}. Abra a chamada da turma e selecione a disciplina.`);
+      }
       return;
     }
 
     const salaId =
-      targetGrade.sala_id ||
+      activeSlotForStudent?.sala_id ||
       salas.find((s) => s.turma_padrao === studentTurma)?.id ||
       salas[0]?.id;
 
@@ -856,17 +957,27 @@ export function ClassroomsPage({
       return;
     }
 
+    const overrideToSend =
+      chosenDisc && chosenDisc !== activeSlotForStudent?.disciplina
+        ? chosenDisc
+        : !activeSlotForStudent
+        ? chosenDisc
+        : null;
+
     try {
       await apiRequest('/api/v1/salas/presencas/manual', {
         method: 'POST',
         body: JSON.stringify({
           sala_id: salaId,
-          grade_horaria_id: targetGrade.id,
+          grade_horaria_id: activeSlotForStudent ? activeSlotForStudent.id : null,
           student_id: studentId,
+          active_turma: studentTurma,
+          override_disciplina: overrideToSend,
           observacao: obsText,
         }),
       });
-      notify('Presença registrada em sala e enviada para a fila do SIGA.');
+      const discLabel = chosenDisc || activeSlotForStudent?.disciplina || 'Aula';
+      notify(`Presença registrada em ${discLabel}.`);
       setShowManualModal(false);
       await loadAll();
     } catch (err) {
@@ -877,7 +988,31 @@ export function ClassroomsPage({
   const handleSubmitManualModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualStudentId) return;
-    await handleQuickManualPresence(Number(manualStudentId), activeTurma, manualObs);
+    await handleQuickManualPresence(
+      Number(manualStudentId),
+      activeTurma,
+      manualObs,
+      manualDisciplina
+    );
+  };
+
+  const handleConfirmUndoPresence = async () => {
+    if (!undoTarget || undoingPresence) return;
+    setUndoingPresence(true);
+    try {
+      await apiRequest(`/api/v1/salas/presencas/${undoTarget.id}`, {
+        method: 'DELETE',
+      });
+      const removedName = undoTarget.student_name || undoTarget.card_uid;
+      setUndoTarget(null);
+      notify(`Presença desfeita para ${removedName}.`);
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Não foi possível desfazer a presença.');
+    } finally {
+      setUndoingPresence(false);
+      setTimeout(() => usbInputRef.current?.focus(), 30);
+    }
   };
 
   const handleRetrySiga = async (logId: number) => {
@@ -1103,12 +1238,7 @@ export function ClassroomsPage({
 
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={() => {
-                  if (turmaStudents.length > 0 && !manualStudentId) {
-                    setManualStudentId(String(turmaStudents[0].id));
-                  }
-                  setShowManualModal(true);
-                }}
+                onClick={() => openManualPresenceModal()}
                 className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-2 rounded-xl sm:rounded-lg bg-[#14532D] px-4 py-2 text-xs font-bold text-white hover:bg-emerald-900 shadow-2xs transition-colors touch-manipulation"
               >
                 <UserPlus className="h-4 w-4 shrink-0" />
@@ -1173,12 +1303,48 @@ export function ClassroomsPage({
 
             <div className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-4 items-end">
               <div className="lg:col-span-3 space-y-1.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  Turma Ativa
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                    <span>Turma Ativa</span>
+                    {turmaLocked && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-900">
+                        <Lock className="h-2.5 w-2.5" />
+                        Fixada neste PC
+                      </span>
+                    )}
+                  </label>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => handleToggleTurmaLock(!turmaLocked)}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-bold transition-colors touch-manipulation ${
+                      turmaLocked
+                        ? 'text-slate-500 hover:text-emerald-800 hover:bg-slate-100'
+                        : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                    }`}
+                    title={
+                      turmaLocked
+                        ? 'Destravar temporariamente para trocar a sala deste computador'
+                        : 'Fixar turma novamente neste computador'
+                    }
+                  >
+                    {turmaLocked ? (
+                      <>
+                        <Unlock className="h-3 w-3" />
+                        <span>Trocar sala</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="h-3 w-3" />
+                        <span>Fixar sala</span>
+                      </>
+                    )}
+                  </button>
+                </div>
                 <CustomSelect
                   value={activeTurma}
                   onChange={handleSelectActiveTurma}
+                  disabled={turmaLocked}
                   searchable
                   searchPlaceholder="Buscar turma..."
                   options={turmaOptions}
@@ -1485,13 +1651,23 @@ export function ClassroomsPage({
                               • {p.sala_nome}
                             </span>
 
-                            {!isSalaRole && (
-                              <span
-                                className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${sgCfg.cls}`}
+                            <div className="flex items-center gap-2">
+                              {!isSalaRole && (
+                                <span
+                                  className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${sgCfg.cls}`}
+                                >
+                                  {sgCfg.label}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setUndoTarget(p)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 active:bg-rose-100 px-2.5 py-1 text-[11px] font-bold text-slate-600 transition-colors touch-manipulation"
                               >
-                                {sgCfg.label}
-                              </span>
-                            )}
+                                <Undo2 className="h-3 w-3" />
+                                <span>Desfazer</span>
+                              </button>
+                            </div>
                           </div>
 
                           {p.observacao && (
@@ -1517,6 +1693,7 @@ export function ClassroomsPage({
                           {!isSalaRole && (
                             <th className="py-3 px-5 text-right">Diário SIGA</th>
                           )}
+                          <th className="py-3 px-5 text-right">Ações</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-sm">
@@ -1571,6 +1748,17 @@ export function ClassroomsPage({
                                   </span>
                                 </td>
                               )}
+                              <td className="py-3.5 px-5 whitespace-nowrap text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => setUndoTarget(p)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 px-2.5 py-1 text-xs font-semibold text-slate-600 transition-colors"
+                                  title="Desfazer este registro de chamada"
+                                >
+                                  <Undo2 className="h-3.5 w-3.5" />
+                                  <span>Desfazer</span>
+                                </button>
+                              </td>
                             </tr>
                           );
                         })}
@@ -1623,7 +1811,7 @@ export function ClassroomsPage({
                           </div>
                         </div>
 
-                        {!isPresent && (
+                        {!isPresent ? (
                           <button
                             onClick={() =>
                               handleQuickManualPresence(
@@ -1636,6 +1824,21 @@ export function ClassroomsPage({
                           >
                             Marcar Presença
                           </button>
+                        ) : (
+                          (() => {
+                            const latestP = turmaLatestValidPresenceByStudent.get(st.id);
+                            if (!latestP) return null;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setUndoTarget(latestP)}
+                                className="shrink-0 min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white active:bg-rose-50 px-3 py-1.5 text-xs font-bold text-slate-600 transition-colors touch-manipulation"
+                              >
+                                <Undo2 className="h-3.5 w-3.5" />
+                                <span>Desfazer</span>
+                              </button>
+                            );
+                          })()
                         )}
                       </div>
                     );
@@ -1689,7 +1892,7 @@ export function ClassroomsPage({
                               )}
                             </td>
                             <td className="py-3 px-5 text-right">
-                              {!isPresent && (
+                              {!isPresent ? (
                                 <button
                                   onClick={() =>
                                     handleQuickManualPresence(
@@ -1702,6 +1905,21 @@ export function ClassroomsPage({
                                 >
                                   Marcar Presença
                                 </button>
+                              ) : (
+                                (() => {
+                                  const latestP = turmaLatestValidPresenceByStudent.get(st.id);
+                                  if (!latestP) return null;
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => setUndoTarget(latestP)}
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 px-3 py-1 text-xs font-semibold text-slate-600 transition-colors"
+                                    >
+                                      <Undo2 className="h-3.5 w-3.5" />
+                                      <span>Desfazer</span>
+                                    </button>
+                                  );
+                                })()
                               )}
                             </td>
                           </tr>
@@ -1797,7 +2015,6 @@ export function ClassroomsPage({
                     value={gradeTurma}
                     onChange={(val) => {
                       setGradeTurma(val);
-                      handleSelectActiveTurma(val);
                     }}
                     searchable
                     searchPlaceholder="Buscar turma..."
@@ -2195,7 +2412,6 @@ export function ClassroomsPage({
                             type="button"
                             onClick={() => {
                               setGradeTurma(cls);
-                              handleSelectActiveTurma(cls);
                               setGradeViewMode('calendario');
                             }}
                             className="mt-4 w-full min-h-[40px] sm:min-h-0 rounded-xl bg-slate-100 hover:bg-emerald-700 hover:text-white active:bg-emerald-800 active:text-white py-2 text-xs font-bold text-slate-800 transition-colors touch-manipulation"
@@ -3192,6 +3408,31 @@ export function ClassroomsPage({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Disciplina da Aula {!currentSlot && <span className="text-amber-700">(Obrigatória fora do horário)</span>}
+                </label>
+                <CustomSelect
+                  value={manualDisciplina}
+                  onChange={setManualDisciplina}
+                  searchable
+                  searchPlaceholder="Buscar disciplina..."
+                  placeholder="Selecione a disciplina..."
+                  options={
+                    currentSlot
+                      ? [
+                          {
+                            value: currentSlot.disciplina,
+                            label: `Pela grade atual: ${currentSlot.disciplina}`,
+                          },
+                          ...allDisciplineOptions.filter(
+                            (o) => o.value !== currentSlot.disciplina
+                          ),
+                        ]
+                      : allDisciplineOptions
+                  }
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Motivo / Observação
                 </label>
                 <input
@@ -3211,13 +3452,81 @@ export function ClassroomsPage({
                 </button>
                 <button
                   type="submit"
-                  disabled={!manualStudentId}
+                  disabled={!manualStudentId || (!currentSlot && !manualDisciplina.trim())}
                   className="min-h-[44px] sm:min-h-0 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
                 >
                   Confirmar Presença
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================
+          MODAL: DUPLA CONFIRMAÇÃO PARA DESFAZER PRESENÇA EM SALA
+      ======================================================================== */}
+      {undoTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-md w-full p-5 sm:p-6 pb-safe shadow-2xl border border-slate-200">
+            <div className="w-10 h-1 rounded-full bg-slate-200 mx-auto mb-3 sm:hidden" />
+            <div className="flex items-start gap-3.5">
+              <div className="h-10 w-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
+                <Undo2 className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-slate-900">
+                  Tem certeza que deseja desfazer esta presença?
+                </h3>
+                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                  Esta ação removerá o registro de chamada abaixo e cancelará qualquer envio pendente desta leitura para o SIGA.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUndoTarget(null)}
+                disabled={undoingPresence}
+                className="p-1.5 -mr-1 rounded-xl text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-xl bg-slate-50 border border-slate-200/90 p-3.5 space-y-1 text-xs">
+              <p className="font-bold text-slate-900 text-sm">
+                {undoTarget.student_name || 'Cartão não vinculado'}
+              </p>
+              <p className="text-slate-600">
+                Turma: <strong>{undoTarget.turma_aula || undoTarget.student_grade_class || activeTurma}</strong>
+                {' • '}Horário lido:{' '}
+                <span className="font-mono">{formatTimeBR(undoTarget.occurred_at)}</span>
+              </p>
+              <p className="text-slate-600">
+                Aula registrada:{' '}
+                <strong>{undoTarget.disciplina || 'Fora da grade'}</strong>
+                {undoTarget.horario_aula ? ` (${undoTarget.horario_aula})` : ''}
+              </p>
+            </div>
+
+            <div className="mt-5 grid grid-cols-2 sm:flex sm:justify-end gap-2.5 pb-2 sm:pb-0">
+              <button
+                type="button"
+                onClick={() => setUndoTarget(null)}
+                disabled={undoingPresence}
+                className="min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmUndoPresence}
+                disabled={undoingPresence}
+                className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span>{undoingPresence ? 'Desfazendo...' : 'Sim, desfazer presença'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

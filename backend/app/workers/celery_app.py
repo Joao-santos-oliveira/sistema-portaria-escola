@@ -18,6 +18,23 @@ celery_app.conf.update(
     accept_content=["json"],
     result_serializer="json",
     task_track_started=True,
+    broker_connection_retry=False,
+    broker_connection_max_retries=1,
+    redis_max_retries=1,
+    result_backend_transport_options={
+        "max_retries": 1,
+        "interval_start": 0,
+        "interval_step": 0,
+        "interval_max": 0,
+        "socket_connect_timeout": 1,
+    },
+    broker_transport_options={
+        "max_retries": 1,
+        "interval_start": 0,
+        "interval_step": 0,
+        "interval_max": 0,
+        "socket_connect_timeout": 1,
+    },
     task_routes={
         "app.workers.siga_sync.sync_presenca_siga_task": {"queue": "siga"},
         "app.workers.siga_sync.reconcile_pending_siga_logs_task": {"queue": "siga"},

@@ -15,6 +15,7 @@ interface CustomSelectProps {
   searchable?: boolean;
   searchPlaceholder?: string;
   className?: string;
+  disabled?: boolean;
 }
 
 export function CustomSelect({
@@ -25,6 +26,7 @@ export function CustomSelect({
   searchable = false,
   searchPlaceholder = 'Buscar...',
   className = '',
+  disabled = false,
 }: CustomSelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -65,11 +67,17 @@ export function CustomSelect({
     <div ref={ref} className={`relative ${className}`}>
       <button
         type="button"
+        disabled={disabled}
         onClick={() => {
+          if (disabled) return;
           setOpen((prev) => !prev);
           setQuery('');
         }}
-        className="w-full min-h-[42px] sm:min-h-[38px] flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-left text-sm sm:text-xs font-semibold text-slate-900 shadow-2xs hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 transition-all touch-manipulation"
+        className={`w-full min-h-[42px] sm:min-h-[38px] flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left text-sm sm:text-xs font-semibold shadow-2xs focus:outline-none focus:ring-2 focus:ring-emerald-600/20 transition-all touch-manipulation ${
+          disabled
+            ? 'border-emerald-200/90 bg-emerald-50/60 text-emerald-950 cursor-default'
+            : 'border-slate-200 bg-white text-slate-900 hover:border-slate-300'
+        }`}
       >
         <span className="truncate">{selected ? selected.label : placeholder}</span>
         <ChevronDown

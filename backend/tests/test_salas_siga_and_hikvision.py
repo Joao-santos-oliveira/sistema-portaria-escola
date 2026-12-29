@@ -753,3 +753,202 @@ async def test_sala_vs_diretoria_rbac_and_formatted_xlsx_exports(
     )
     assert req_resp.status_code == 200
     assert "requeued" in req_resp.json()
+
+
+@pytest.mark.asyncio
+async def test_out_of_hours_17h_override_disciplina_manual_and_undo_attendance(
+    client: httpx.AsyncClient,
+    admin_headers: dict[str, str],
+    classroom_device_headers: dict[str, str],
+):
+    """
+    Valida a Bancada de Casos Reais de Sala de Aula:
+    1. Grade regular matutina cadastrada (07:00–07:50 Português no 1º Ano EM).
+    2. Troca manual de disciplina às 07:10 (`override_disciplina="Geografia"`) ->
+       listagem `/api/v1/salas/presencas` persiste e retorna `disciplina="Geografia"` (não volta para Português).
+    3. Leitura RFID fora do horário regular às 17:05 com `override_disciplina="Física"` ->
+       registra `PRESENT` com `disciplina="Física"`, `horario_aula="Extra (17:05)"`, sem puxar a aula das 07:00!
+    4. Duplicidade na mesma aula extra (`override_disciplina="Física"`) às 17:08 -> ignorada (`already_registered`),
+       enquanto outra disciplina extra às 17:45 (`override_disciplina="Redação"`) via presença manual sem `grade_horaria_id`
+       é aceita com `disciplina="Redação"`.
+    5. Presença manual fora da grade SEM disciplina -> rejeitada com HTTP 400.
+    6. Botão Desfazer (`DELETE /api/v1/salas/presencas/{id}`) -> remove a presença e o log SIGA vinculado,
+       permitindo nova leitura limpa do cartão caso necessário.
+    """
+    await client.post("/api/v1/salas/seed-14", headers=admin_headers)
+    salas = (await client.get("/api/v1/salas", headers=admin_headers)).json()
+    sala_12 = next(s for s in salas if s["codigo"] == "sala-12")
+
+    # Grade matutina: Segunda-feira (weekday=0 -> 2026-08-24) 07:00–07:50 Português
+    gr_resp = await client.post(
+        "/api/v1/salas/grades",
+        headers=admin_headers,
+        json={
+            "sala_id": sala_12["id"],
+            "turma": "1º Ano EM",
+            "disciplina": "Língua Portuguesa",
+            "dia_semana": 0,
+            "hora_inicio": "07:00:00",
+            "hora_fim": "07:50:00",
+        },
+    )
+    assert gr_resp.status_code == 201
+
+    st = (
+        await client.post(
+            "/api/v1/students",
+            headers=admin_headers,
+            json={
+                "full_name": "Gabriel Contraturno",
+                "enrollment_code": "CES-17H-01",
+                "grade_class": "1º Ano EM",
+                "card_uid": "0007771705",
+            },
+        )
+    ).json()
+
+    # 1. Substituição às 07:10 (grade dizia Língua Portuguesa, professor selecionou Geografia)
+    morning_override = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "event_id": "evt-morning-geog",
+            "sala_id": "sala-12",
+            "card_uid": "0007771705",
+            "timestamp": "2026-08-24T07:10:00-03:00",
+            "active_turma": "1º Ano EM",
+            "override_disciplina": "Geografia",
+        },
+    )
+    assert morning_override.status_code == 200
+    assert morning_override.json()["results"][0]["disciplina"] == "Geografia"
+
+    # 2. Aula no contraturno às 17:05 com matéria escolhida manualmente ("Física")
+    afternoon_extra = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "event_id": "evt-17h-fisica",
+            "sala_id": "sala-12",
+            "card_uid": "0007771705",
+            "timestamp": "2026-08-24T17:05:00-03:00",
+            "active_turma": "1º Ano EM",
+            "override_disciplina": "Física",
+        },
+    )
+    assert afternoon_extra.status_code == 200
+    extra_res = afternoon_extra.json()
+    assert extra_res["registered"] == 1
+    assert extra_res["siga_queued_count"] == 0  # Sem grade_horaria_id no contraturno -> fica na planilha/chamada local
+    assert extra_res["results"][0]["attendance_status"] == "PRESENT"
+    assert extra_res["results"][0]["disciplina"] == "Física"
+    extra_presenca_id = extra_res["results"][0]["presenca_id"]
+
+    # Toque repetido às 17:08 na mesma aula extra de Física -> não duplica
+    afternoon_dup = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "event_id": "evt-17h-fisica-dup",
+            "sala_id": "sala-12",
+            "card_uid": "0007771705",
+            "timestamp": "2026-08-24T17:08:00-03:00",
+            "active_turma": "1º Ano EM",
+            "override_disciplina": "Física",
+        },
+    )
+    assert afternoon_dup.status_code == 200
+    assert afternoon_dup.json()["registered"] == 0
+    assert afternoon_dup.json()["results"][0]["result_status"] == "already_registered"
+
+    # 3. Verificar serialização real na listagem GET /api/v1/salas/presencas
+    pres_list = (
+        await client.get(
+            "/api/v1/salas/presencas?target_date=2026-08-24&turma=1º%20Ano%20EM",
+            headers=admin_headers,
+        )
+    ).json()
+    by_id = {p["id"]: p for p in pres_list}
+    assert by_id[extra_presenca_id]["disciplina"] == "Física"
+    assert by_id[extra_presenca_id]["horario_aula"] == "Extra (17:05)"
+    assert any(p["disciplina"] == "Geografia" and p["horario_aula"] == "07:00–07:50" for p in pres_list)
+    assert not any(p["disciplina"] == "Língua Portuguesa" for p in pres_list)
+
+    # 4. Presença Manual fora do horário (grade_horaria_id=None):
+    # - Sem disciplina -> 400
+    bad_manual = await client.post(
+        "/api/v1/salas/presencas/manual",
+        headers=admin_headers,
+        json={
+            "sala_id": sala_12["id"],
+            "grade_horaria_id": None,
+            "student_id": st["id"],
+            "active_turma": "1º Ano EM",
+            "observacao": "Tentativa sem matéria",
+        },
+    )
+    assert bad_manual.status_code == 400
+
+    # - Com override_disciplina="Redação" -> 201 com disciplina Redação (não puxa Português das 07:00!)
+    ok_manual = await client.post(
+        "/api/v1/salas/presencas/manual",
+        headers=admin_headers,
+        json={
+            "sala_id": sala_12["id"],
+            "grade_horaria_id": None,
+            "student_id": st["id"],
+            "active_turma": "1º Ano EM",
+            "override_disciplina": "Redação",
+            "observacao": "Oficina de Redação 17h30",
+        },
+    )
+    assert ok_manual.status_code == 201
+    manual_item = ok_manual.json()
+    assert manual_item["disciplina"] == "Redação"
+    assert manual_item["status"] == "PRESENT"
+    assert manual_item["horario_aula"].startswith("Extra (")
+
+    # 5. Desfazer presença (`DELETE /api/v1/salas/presencas/{id}`):
+    # - Desfaz primeiro a aula da manhã (que possui log vinculado no SyncSigaLog)
+    morning_presenca_id = morning_override.json()["results"][0]["presenca_id"]
+    siga_before_undo = (await client.get("/api/v1/siga/logs", headers=admin_headers)).json()
+    assert any(log["presenca_aula_id"] == morning_presenca_id for log in siga_before_undo)
+
+    undo_morning = await client.delete(
+        f"/api/v1/salas/presencas/{morning_presenca_id}",
+        headers=admin_headers,
+    )
+    assert undo_morning.status_code == 204
+    siga_after_undo = (await client.get("/api/v1/siga/logs", headers=admin_headers)).json()
+    assert all(log["presenca_aula_id"] != morning_presenca_id for log in siga_after_undo)
+
+    # - Desfaz também a aula extra das 17:05 e confirma que pode ser lida novamente
+    undo_resp = await client.delete(
+        f"/api/v1/salas/presencas/{extra_presenca_id}",
+        headers=admin_headers,
+    )
+    assert undo_resp.status_code == 204
+
+    pres_after_undo = (
+        await client.get(
+            "/api/v1/salas/presencas?target_date=2026-08-24&turma=1º%20Ano%20EM",
+            headers=admin_headers,
+        )
+    ).json()
+    assert all(p["id"] not in (extra_presenca_id, morning_presenca_id) for p in pres_after_undo)
+
+    re_scan = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "event_id": "evt-17h-fisica-rescan",
+            "sala_id": "sala-12",
+            "card_uid": "0007771705",
+            "timestamp": "2026-08-24T17:12:00-03:00",
+            "active_turma": "1º Ano EM",
+            "override_disciplina": "Física",
+        },
+    )
+    assert re_scan.status_code == 200
+    assert re_scan.json()["registered"] == 1
+

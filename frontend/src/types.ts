@@ -276,6 +276,7 @@ export type SigaSyncStatus =
   | 'RETRYING'
   | 'SUCCESS'
   | 'FAILED'
+  | 'FAILED_REVIEW'
   | 'DRY_RUN'
   | 'SKIPPED';
 

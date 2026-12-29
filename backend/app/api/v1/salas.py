@@ -63,19 +63,26 @@ router = APIRouter(tags=["14 Salas de Aula, Grade Horária & SIGA Activesoft"])
 
 def _serialize_presenca(p: PresencaAula) -> PresencaAulaRead:
     gr = p.grade_horaria
-    horario_str = (
-        f"{gr.hora_inicio.strftime('%H:%M')}–{gr.hora_fim.strftime('%H:%M')}"
-        if gr
-        else None
+    effective_disc = p.disciplina_efetiva or (gr.disciplina if gr else None)
+    effective_turma = p.turma_efetiva or (
+        gr.turma if gr else (p.student.grade_class if p.student else None)
     )
+    if gr is not None:
+        horario_str = f"{gr.hora_inicio.strftime('%H:%M')}–{gr.hora_fim.strftime('%H:%M')}"
+    elif effective_disc:
+        local_dt = p.occurred_at.astimezone(get_settings().school_tz)
+        horario_str = f"Extra ({local_dt.strftime('%H:%M')})"
+    else:
+        horario_str = None
+
     return PresencaAulaRead(
         id=p.id,
         sala_id=p.sala_id,
         sala_codigo=p.sala.codigo if p.sala else "sala",
         sala_nome=p.sala.nome if p.sala else "Sala",
         grade_horaria_id=p.grade_horaria_id,
-        disciplina=gr.disciplina if gr else None,
-        turma_aula=gr.turma if gr else None,
+        disciplina=effective_disc,
+        turma_aula=effective_turma,
         horario_aula=horario_str,
         student_id=p.student_id,
         student_name=p.student.full_name if p.student else None,
@@ -484,13 +491,14 @@ async def list_presencas_aula(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(get_current_user)],
     school_date: date | None = Query(default=None),
+    target_date: date | None = Query(default=None),
     sala_id: int | None = Query(default=None),
     turma: str | None = Query(default=None),
     grade_horaria_id: int | None = Query(default=None),
     status_filter: PresencaAulaStatus | None = Query(default=None, alias="status"),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> list[PresencaAulaRead]:
-    eff_date = school_date or compute_school_date(datetime.now(UTC))
+    eff_date = school_date or target_date or compute_school_date(datetime.now(UTC))
     stmt = (
         select(PresencaAula)
         .options(
@@ -528,45 +536,88 @@ async def create_manual_classroom_attendance(
 ) -> PresencaAulaRead:
     sala = (await db.execute(select(Sala).where(Sala.id == payload.sala_id))).scalar_one_or_none()
     grade = (
-        await db.execute(select(GradeHoraria).where(GradeHoraria.id == payload.grade_horaria_id))
-    ).scalar_one_or_none()
+        (
+            await db.execute(
+                select(GradeHoraria).where(GradeHoraria.id == payload.grade_horaria_id)
+            )
+        ).scalar_one_or_none()
+        if payload.grade_horaria_id is not None
+        else None
+    )
     student = (
         await db.execute(select(Student).where(Student.id == payload.student_id))
     ).scalar_one_or_none()
     device = (await db.execute(select(Device).order_by(Device.id.asc()).limit(1))).scalar_one_or_none()
 
-    if not sala or not grade or not student or not device:
+    if not sala or not student or not device:
         raise HTTPException(
             status_code=404,
-            detail="Sala, Grade Horária, Aluno ou Dispositivo não encontrado.",
+            detail="Sala, Aluno ou Dispositivo não encontrado.",
         )
+    if payload.grade_horaria_id is not None and grade is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Grade Horária informada não encontrada.",
+        )
+
+    override_clean = (
+        payload.override_disciplina.strip()
+        if payload.override_disciplina and payload.override_disciplina.strip()
+        else None
+    )
+    effective_disc = override_clean or (grade.disciplina if grade else None)
+    if grade is None and not effective_disc:
+        raise HTTPException(
+            status_code=400,
+            detail="Horário fora da grade: selecione a disciplina da aula antes de registrar presença manual.",
+        )
+
+    effective_turma = (
+        payload.active_turma.strip()
+        if payload.active_turma and payload.active_turma.strip()
+        else (grade.turma if grade else student.grade_class)
+    )
 
     occ = payload.occurred_at or datetime.now(UTC)
     occ_utc = occ if occ.tzinfo else occ.replace(tzinfo=get_settings().school_tz).astimezone(UTC)
     school_dt = compute_school_date(occ_utc)
 
-    existing = (
-        await db.execute(
-            select(PresencaAula)
-            .options(
-                selectinload(PresencaAula.sala),
-                selectinload(PresencaAula.grade_horaria),
-                selectinload(PresencaAula.student),
-            )
-            .where(
-                PresencaAula.student_id == student.id,
-                PresencaAula.grade_horaria_id == grade.id,
-                PresencaAula.school_date == school_dt,
-                PresencaAula.status.in_([PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE]),
-            )
+    dup_stmt = (
+        select(PresencaAula)
+        .options(
+            selectinload(PresencaAula.sala),
+            selectinload(PresencaAula.grade_horaria),
+            selectinload(PresencaAula.student),
         )
-    ).scalar_one_or_none()
+        .where(
+            PresencaAula.student_id == student.id,
+            PresencaAula.school_date == school_dt,
+            PresencaAula.status.in_([PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE]),
+        )
+    )
+    if grade is not None:
+        dup_stmt = dup_stmt.where(PresencaAula.grade_horaria_id == grade.id)
+        if effective_disc:
+            dup_stmt = dup_stmt.where(
+                (PresencaAula.disciplina_efetiva == effective_disc)
+                | (
+                    PresencaAula.disciplina_efetiva.is_(None)
+                    & (grade.disciplina == effective_disc)
+                )
+            )
+    else:
+        dup_stmt = dup_stmt.where(
+            PresencaAula.grade_horaria_id.is_(None),
+            PresencaAula.disciplina_efetiva == effective_disc,
+        )
+
+    existing = (await db.execute(dup_stmt.limit(1))).scalar_one_or_none()
     if existing is not None:
         return _serialize_presenca(existing)
 
     presenca = PresencaAula(
         sala_id=sala.id,
-        grade_horaria_id=grade.id,
+        grade_horaria_id=grade.id if grade else None,
         student_id=student.id,
         device_id=device.id,
         external_event_id=f"cls-manual-{uuid.uuid4().hex[:16]}",
@@ -577,25 +628,44 @@ async def create_manual_classroom_attendance(
         ingested_at=datetime.now(UTC),
         status=PresencaAulaStatus.PRESENT,
         origem=PresencaAulaOrigem.MANUAL_COORDENACAO,
-        siga_sync_status=SigaSyncStatus.PENDING,
+        siga_sync_status=(
+            SigaSyncStatus.PENDING if grade is not None else SigaSyncStatus.SKIPPED
+        ),
+        disciplina_efetiva=effective_disc,
+        turma_efetiva=effective_turma,
         observacao=payload.observacao,
     )
     db.add(presenca)
     await db.flush()
 
-    idem_key = build_siga_idempotency_key(school_dt, grade.id, student.id)
-    siga_log = SyncSigaLog(
-        idempotency_key=idem_key,
-        presenca_aula_id=presenca.id,
-        student_id=student.id,
-        grade_horaria_id=grade.id,
-        status=SigaSyncStatus.PENDING,
-        attempts=0,
-    )
-    db.add(siga_log)
+    siga_log: SyncSigaLog | None = None
+    if grade is not None:
+        idem_key = build_siga_idempotency_key(
+            school_dt,
+            grade.id,
+            student.id,
+            effective_disciplina=effective_disc,
+        )
+        existing_siga = (
+            await db.execute(
+                select(SyncSigaLog).where(SyncSigaLog.idempotency_key == idem_key)
+            )
+        ).scalar_one_or_none()
+        if existing_siga is None:
+            siga_log = SyncSigaLog(
+                idempotency_key=idem_key,
+                presenca_aula_id=presenca.id,
+                student_id=student.id,
+                grade_horaria_id=grade.id,
+                status=SigaSyncStatus.PENDING,
+                attempts=0,
+            )
+            db.add(siga_log)
+
     await db.commit()
 
-    enqueue_siga_sync_safe(siga_log.id)
+    if siga_log is not None:
+        enqueue_siga_sync_safe(siga_log.id)
 
     loaded = (
         await db.execute(
@@ -609,6 +679,36 @@ async def create_manual_classroom_attendance(
         )
     ).scalar_one()
     return _serialize_presenca(loaded)
+
+
+@router.delete(
+    "/salas/presencas/{presenca_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def undo_classroom_attendance(
+    presenca_id: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+) -> Response:
+    """
+    Desfaz (remove) uma leitura/presença registrada por engano na chamada da sala,
+    removendo também eventuais itens pendentes da fila SIGA vinculados a ela e
+    liberando o aluno para nova leitura na aula correta.
+    """
+    presenca = (
+        await db.execute(
+            select(PresencaAula).where(PresencaAula.id == presenca_id)
+        )
+    ).scalar_one_or_none()
+    if presenca is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Registro de presença não encontrado ou já desfeito.",
+        )
+
+    await db.delete(presenca)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # ==============================================================================

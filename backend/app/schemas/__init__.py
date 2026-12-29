@@ -624,8 +624,10 @@ class PresencaAulaRead(BaseModel):
 
 class ManualClassroomAttendanceRequest(BaseModel):
     sala_id: int
-    grade_horaria_id: int
+    grade_horaria_id: int | None = None
     student_id: int
+    active_turma: str | None = Field(default=None, max_length=100)
+    override_disciplina: str | None = Field(default=None, max_length=160)
     occurred_at: datetime | None = None
     observacao: str | None = Field(
         default="Presença lançada manualmente pela coordenação", max_length=500

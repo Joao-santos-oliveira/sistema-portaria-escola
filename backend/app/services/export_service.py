@@ -651,10 +651,19 @@ def export_classroom_attendance_to_xlsx(
         local_occ = _to_local_dt(p.occurred_at)
         base_fill = zebra_fill if idx % 2 == 1 else white_fill
         gr = p.grade_horaria
-        horario_aula = (
-            f"{gr.hora_inicio.strftime('%H:%M')}–{gr.hora_fim.strftime('%H:%M')}" if gr else "—"
+        effective_disc = getattr(p, "disciplina_efetiva", None) or (
+            gr.disciplina if gr else "Fora da grade"
         )
-        turma_val = (p.student.grade_class if p.student else None) or (gr.turma if gr else "—")
+        horario_aula = (
+            f"{gr.hora_inicio.strftime('%H:%M')}–{gr.hora_fim.strftime('%H:%M')}"
+            if gr
+            else (f"Extra ({local_occ.strftime('%H:%M')})" if getattr(p, "disciplina_efetiva", None) else "—")
+        )
+        turma_val = (
+            (p.student.grade_class if p.student else None)
+            or getattr(p, "turma_efetiva", None)
+            or (gr.turma if gr else "—")
+        )
 
         vals = [
             p.school_date.strftime("%d/%m/%Y"),
@@ -663,7 +672,7 @@ def export_classroom_attendance_to_xlsx(
             p.student.enrollment_code if p.student else "—",
             p.student.full_name if p.student else f"Cartão {p.card_uid}",
             p.sala.nome if p.sala else f"Sala #{p.sala_id}",
-            gr.disciplina if gr else "Fora da grade",
+            effective_disc,
             horario_aula,
             PRESENCA_STATUS_PT.get(p.status, p.status.value),
             SIGA_STATUS_PT.get(p.siga_sync_status, p.siga_sync_status.value),

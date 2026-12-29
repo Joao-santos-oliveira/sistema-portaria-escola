@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import Settings, get_settings
 from app.core.database import build_engine
 from app.models import PresencaAula, SigaSyncStatus, SyncSigaLog
-from app.services.siga_client import SigaTransientError
+from app.services.siga_client import SigaActivesoftClient, SigaTransientError
 from app.services.siga.academic_links import (
     MissingAcademicLink, attendance_key, load_academic_links,
 )
@@ -28,11 +28,12 @@ async def process_siga_sync_log(
     raise_on_retryable: bool = False,
 ) -> SyncSigaLog | None:
     """
-    Prepara localmente um registro `SyncSigaLog` com o SIGA Activesoft:
+    Executa a sincronização idempotente de um registro `SyncSigaLog` com o SIGA Activesoft:
     - Se já estiver `SUCCESS`, retorna imediatamente (garantia anti-duplicidade).
-    - Atualiza `PresencaAula.siga_sync_status` de forma atômica junto com o log.
-    - Se ocorrer falha transitória (rede / 5xx / 429) e `raise_on_retryable=True`,
-      persiste status `RETRYING` e levanta `SigaTransientError` para o Celery aplicar backoff.
+    - Quando `SIGA_ENABLED=True` e `SIGA_DRY_RUN=False`, envia via `SigaActivesoftClient`
+      (`httpx` direto + CSRF + retry com backoff).
+    - Quando `SIGA_DRY_RUN=True` / modo offline, valida vínculos acadêmicos (`SIGA_LINKS_FILE`)
+      para preparação local (`DRY_RUN` ou `FAILED_REVIEW`).
     """
     cfg = settings or get_settings()
     stmt = (
@@ -59,10 +60,53 @@ async def process_siga_sync_log(
     now = datetime.now(UTC)
     log_entry.last_attempt_at = now
     log_entry.attempts += 1
+
+    # Caminho 1: Sincronização HTTP ao vivo com portal SIGA Activesoft
+    if cfg.SIGA_ENABLED and not cfg.SIGA_DRY_RUN:
+        client = SigaActivesoftClient(settings=cfg, transport=transport)
+        outcome = await client.send_attendance(
+            log=log_entry,
+            presenca=presenca,
+            student=log_entry.student,
+            grade=grade,
+        )
+        log_entry.http_status = outcome.http_status
+        log_entry.siga_endpoint = outcome.endpoint
+        log_entry.request_payload = outcome.request_payload
+        log_entry.response_summary = outcome.response_summary
+
+        if outcome.ok:
+            log_entry.error_message = None
+            log_entry.synced_at = now
+            log_entry.status = (
+                SigaSyncStatus.DRY_RUN if outcome.is_dry_run else SigaSyncStatus.SUCCESS
+            )
+            presenca.siga_sync_status = log_entry.status
+            await db.commit()
+            return log_entry
+
+        log_entry.error_message = outcome.error_message
+        if outcome.retryable and log_entry.attempts < cfg.SIGA_MAX_RETRIES:
+            log_entry.status = SigaSyncStatus.RETRYING
+            presenca.siga_sync_status = SigaSyncStatus.RETRYING
+            await db.commit()
+            if raise_on_retryable:
+                raise SigaTransientError(
+                    outcome.error_message or "Falha transitória SIGA"
+                )
+            return log_entry
+
+        log_entry.status = SigaSyncStatus.FAILED
+        presenca.siga_sync_status = SigaSyncStatus.FAILED
+        await db.commit()
+        return log_entry
+
+    # Caminho 2: Preparação offline / DRY_RUN via mapeamento acadêmico local
+    effective_disc = getattr(presenca, "disciplina_efetiva", None) or grade.disciplina
     try:
         links = load_academic_links(cfg.SIGA_LINKS_FILE)
         turma, disciplina, aluno = links.resolve(
-            grade.turma, grade.disciplina, str(log_entry.student_id)
+            grade.turma, effective_disc, str(log_entry.student_id)
         )
         key = attendance_key(presenca.school_date, turma, disciplina, log_entry.student_id)
         duplicate = await db.scalar(
@@ -91,7 +135,6 @@ async def process_siga_sync_log(
         await db.commit()
         return log_entry
 
-    # Esta etapa prepara somente a frequência local.
     log_entry.status = SigaSyncStatus.DRY_RUN
     presenca.siga_sync_status = SigaSyncStatus.DRY_RUN
     log_entry.error_message = None

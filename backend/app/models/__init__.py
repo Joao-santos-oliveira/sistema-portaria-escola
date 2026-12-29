@@ -357,6 +357,8 @@ class PresencaAula(Base):
         default=SigaSyncStatus.SKIPPED,
         nullable=False,
     )
+    disciplina_efetiva: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    turma_efetiva: Mapped[str | None] = mapped_column(String(100), nullable=True)
     observacao: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     sala: Mapped["Sala"] = relationship(back_populates="presencas")
