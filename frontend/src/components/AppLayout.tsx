@@ -93,7 +93,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               />
               <div className="border-l border-slate-200 pl-2.5 sm:pl-3.5 min-w-0">
                 <span className="block text-sm sm:text-base font-bold tracking-tight text-slate-900 leading-tight truncate">
-                  {isSalas ? 'Salas CES' : 'Portaria CES'}
+                  {isHub ? 'CES Sarom' : isSalas ? 'Salas CES' : 'Portaria CES'}
                 </span>
                 <span className="block text-[11px] sm:text-xs text-slate-500 font-medium truncate">
                   <span className="sm:hidden">{currentModuleTitle}</span>

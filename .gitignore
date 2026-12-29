@@ -37,8 +37,15 @@ scripts/.sim_buffers/
 portaria-gateway/.env
 portaria-gateway/*_buffer.json
 portaria-gateway/*_checkpoint.json
+# Database dumps & local catalog exports (never commit student/school backups)
 *.sqlite3
 *.db
+*.sql
+*.sql.gz
+*.dump
+backup_*.json
+*catalogo*.json
+*catalog*.json
 
 # OS / IDE
 .DS_Store

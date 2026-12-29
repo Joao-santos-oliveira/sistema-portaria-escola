@@ -32,7 +32,7 @@ import httpx
 
 DEFAULT_API_URL = os.getenv("PORTARIA_API_URL", "http://localhost:8000")
 DEFAULT_DEVICE_CODE = os.getenv("DEFAULT_DEVICE_ID", "portaria-principal-01")
-DEFAULT_DEVICE_TOKEN = os.getenv("DEFAULT_DEVICE_TOKEN", "ces-device-token-portaria-01")
+DEFAULT_DEVICE_TOKEN = os.getenv("DEFAULT_DEVICE_TOKEN", "")
 DEFAULT_TZ = ZoneInfo(os.getenv("SCHOOL_TIMEZONE", "America/Sao_Paulo"))
 DEFAULT_BUFFER_PATH = Path(__file__).resolve().parent / ".offline_buffer.json"
 

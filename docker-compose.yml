@@ -3,9 +3,12 @@ services:
     image: postgres:16-alpine
     container_name: sarom-portaria-db
     restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-sarom}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sarom_postgres_pwd}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no arquivo .env}
       POSTGRES_DB: ${POSTGRES_DB:-portaria_sarom}
       TZ: ${SCHOOL_TIMEZONE:-America/Sao_Paulo}
     ports:
@@ -40,9 +43,10 @@ services:
     container_name: sarom-portaria-backend
     restart: unless-stopped
     env_file:
-      - .env.example
+      - path: .env
+        required: false
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-sarom}:${POSTGRES_PASSWORD:-sarom_postgres_pwd}@postgres:5432/${POSTGRES_DB:-portaria_sarom}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-sarom}:${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no arquivo .env}@postgres:5432/${POSTGRES_DB:-portaria_sarom}
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
@@ -68,9 +72,10 @@ services:
     restart: unless-stopped
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=info", "-c", "2"]
     env_file:
-      - .env.example
+      - path: .env
+        required: false
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-sarom}:${POSTGRES_PASSWORD:-sarom_postgres_pwd}@postgres:5432/${POSTGRES_DB:-portaria_sarom}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-sarom}:${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no arquivo .env}@postgres:5432/${POSTGRES_DB:-portaria_sarom}
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
@@ -91,9 +96,10 @@ services:
     restart: unless-stopped
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "beat", "--loglevel=info"]
     env_file:
-      - .env.example
+      - path: .env
+        required: false
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-sarom}:${POSTGRES_PASSWORD:-sarom_postgres_pwd}@postgres:5432/${POSTGRES_DB:-portaria_sarom}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-sarom}:${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no arquivo .env}@postgres:5432/${POSTGRES_DB:-portaria_sarom}
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
@@ -111,11 +117,12 @@ services:
     container_name: sarom-portaria-gateway
     restart: unless-stopped
     env_file:
-      - .env.example
+      - path: .env
+        required: false
     environment:
       BACKEND_API_URL: http://backend:8000
       PORTARIA_DEVICE_CODE: ${DEFAULT_DEVICE_ID:-portaria-principal-01}
-      PORTARIA_DEVICE_TOKEN: ${DEFAULT_DEVICE_TOKEN:-ces-device-token-portaria-01}
+      PORTARIA_DEVICE_TOKEN: ${DEFAULT_DEVICE_TOKEN:-}
       GATEWAY_BUFFER_FILE: /data/portaria_gateway_buffer.json
       GATEWAY_CHECKPOINT_FILE: /data/portaria_gateway_checkpoint.json
       TZ: ${SCHOOL_TIMEZONE:-America/Sao_Paulo}

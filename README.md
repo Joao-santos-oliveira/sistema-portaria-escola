@@ -10,8 +10,7 @@ Documentação detalhada das decisões de engenharia, máquina de estados da por
 - **`backend/`:** Python 3.12, FastAPI, SQLAlchemy 2.0 (async), Alembic (`0001`–`0003`), Pydantic v2, HTTPX, ReportLab (PDF vetorial), OpenPyXL (Excel/BI).
 - **Banco & Filas:** PostgreSQL 16, Redis 7, Celery (Worker + Beat, incluindo worker dedicado `siga_sync.py` com `httpx` e backoff exponencial para o portal **SIGA Activesoft** `vps12.activesoft.com.br/1435`).
 - **`portaria-gateway/`:** Microserviço FastAPI/HTTPX desacoplado para o terminal **Hikvision DS-K1T804BEF** (suporta Push HTTP Listening `multipart/JSON/XML`, frames `ISUP/EHome 5.0` e Pull paginado `ISAPI DigestAuth` para buffer offline de até 100.000 eventos).
-- **`kiosk-sala/`:** Agente resiliente em segundo plano para os **14 leitores USB HID 125 kHz** das salas de aula (`sala-01` a `sala-14`), com fila offline atômica em disco (`.offline_buffer_<sala_id>.json`) e reconexão automática sem exigir login de professor.
-- **`frontend/`:** React 18, TypeScript, Vite, Tailwind CSS, Nginx (proxy reverso unificado para `/api/` e `/hikvision/`), abas de **Portaria**, **14 Salas & SIGA**, **Alunos & Cartões**, **Dashboards & BI**, **Auditoria & Excel** e **Ajustes**.
+- **`frontend/`:** React 18, TypeScript, Vite, Tailwind CSS, PWA + IndexedDB (fila offline resiliente direto no navegador para `/salas`), Nginx (proxy reverso unificado para `/api/` e `/hikvision/`), abas de **Portaria**, **Frequência nas Salas & SIGA**, **Alunos & Cartões**, **Dashboards & BI**, **Auditoria & Excel** e **Ajustes**.
 - **`simulator/`:** CLI em Python (`simulator/rfid_simulator.py`) para simulação da portaria e recuperação offline fora de ordem.
 
 ---
@@ -19,17 +18,19 @@ Documentação detalhada das decisões de engenharia, máquina de estados da por
 ## 2. Como Rodar Localmente (Docker Compose)
 
 ```bash
-# Subir PostgreSQL, Redis, FastAPI (com migrations automáticas), Celery Worker, Celery Beat e Frontend
+# 1. Criar seu arquivo .env local (não versionado no Git) e definir senhas/tokens locais
+cp .env.example .env
+
+# 2. Subir PostgreSQL, Redis, FastAPI (com migrations automáticas), Celery Worker, Celery Beat e Frontend
 docker compose up -d --build
 
-# Verificar saúde dos containers
+# 3. Verificar saúde dos containers
 docker compose ps
 ```
 
 ### Acessos Locais
 - **Painel Web da Portaria:** `http://localhost:3000`
-  - **E-mail padrão:** `portaria@cooperativaeducacionalsarom.com`
-  - **Senha padrão:** `Sarom@2026!`
+  - **Credenciais iniciais:** definidas exclusivamente nas variáveis `DEFAULT_ADMIN_EMAIL` / `DEFAULT_ADMIN_PASSWORD` e `DEFAULT_CLASSROOM_USER_EMAIL` / `DEFAULT_CLASSROOM_USER_PASSWORD` do seu arquivo `.env` local (nunca armazenadas no repositório).
 - **Documentação Interativa da API (Swagger/OpenAPI):** `http://localhost:8000/docs`
 - **Healthcheck Backend:** `http://localhost:8000/api/v1/health`
 
@@ -55,10 +56,6 @@ python3 simulator/rfid_simulator.py flush
 
 # 5. Fluxo contínuo de alunos passando pela portaria
 python3 simulator/rfid_simulator.py stream --count 6 --interval 2
-
-# 6. Simular leituras passivas dos leitores USB 125 kHz nas 14 salas de aula
-python3 kiosk-sala/kiosk_agent.py tap --sala sala-08 --card 0005432101
-python3 kiosk-sala/kiosk_agent.py simulate-14 --count 8
 ```
 
 ---

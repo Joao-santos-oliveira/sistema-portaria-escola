@@ -9,9 +9,9 @@ import urllib.request
 from typing import Any
 
 DEFAULT_BASE_URL = os.getenv("SAROM_BASE_URL", "http://localhost:3000")
-DEFAULT_ADMIN_EMAIL = os.getenv("SAROM_ADMIN_EMAIL", "portaria@cooperativaeducacionalsarom.com")
-DEFAULT_ADMIN_PASSWORD = os.getenv("SAROM_ADMIN_PASSWORD", "Sarom@2026!")
-DEFAULT_CLASSROOM_TOKEN = os.getenv("SAROM_CLASSROOM_TOKEN", "ces-device-token-salas-usb-01")
+DEFAULT_ADMIN_EMAIL = os.getenv("SAROM_ADMIN_EMAIL", "")
+DEFAULT_ADMIN_PASSWORD = os.getenv("SAROM_ADMIN_PASSWORD", "")
+DEFAULT_CLASSROOM_TOKEN = os.getenv("SAROM_CLASSROOM_TOKEN", "")
 DEFAULT_CLASSROOM_DEVICE = os.getenv("SAROM_CLASSROOM_DEVICE", "salas-usb-hid-hub")
 
 # Catálogo pedagógico oficial (espelha backend/app/core/school_classes.py)
@@ -84,6 +84,10 @@ class SaromApi:
             raise ApiError(exc.code, exc.read().decode("utf-8", errors="replace")) from exc
 
     def login(self, email: str = DEFAULT_ADMIN_EMAIL, password: str = DEFAULT_ADMIN_PASSWORD) -> None:
+        if not email or not password:
+            raise RuntimeError(
+                "Defina SAROM_ADMIN_EMAIL e SAROM_ADMIN_PASSWORD no ambiente antes de autenticar."
+            )
         resp = self.request("POST", "/api/v1/auth/login", {"email": email, "password": password}, auth=False)
         self.token = resp["access_token"]
 

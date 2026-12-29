@@ -62,7 +62,7 @@ if [ ! -f "$APP_DIR/.env" ]; then
     echo "----------------------------------------------------------------------"
     echo "CREDENCIAIS DE PRODUÇÃO GERADAS (salvas em $APP_DIR/.env):"
     echo "  Painel URL:                 https://${DOMAIN}"
-    echo "  Admin E-mail:               portaria@cooperativaeducacionalsarom.com"
+    echo "  Admin E-mail:               (definido em DEFAULT_ADMIN_EMAIL no .env)"
     echo "  Admin Senha Inicial:        ${GEN_ADMIN_PASS}"
     echo "  X-Device-Token (Portaria):  ${GEN_DEV_TOKEN}"
     echo "  X-Device-Token (14 Salas):  ${GEN_SALAS_TOKEN}"

@@ -8,7 +8,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import get_authenticated_device, get_current_user, require_admin_user
+from app.api.deps import (
+    get_authenticated_classroom_source,
+    get_current_user,
+    require_admin_user,
+)
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.school_classes import pedagogical_sort_key
@@ -94,7 +98,7 @@ def _serialize_presenca(p: PresencaAula) -> PresencaAulaRead:
 @router.post("/salas/leitura", response_model=SalaReadingResponse)
 async def ingest_sala_leitura(
     payload: SalaReadingInput | SalaBatchReadingInput,
-    device: Annotated[Device, Depends(get_authenticated_device)],
+    device: Annotated[Device, Depends(get_authenticated_classroom_source)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> SalaReadingResponse:
     """

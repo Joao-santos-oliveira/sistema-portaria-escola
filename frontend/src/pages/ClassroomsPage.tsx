@@ -26,6 +26,7 @@ import {
   formatDateOnlyBR,
   formatDateTimeBR,
   formatTimeBR,
+  getStoredToken,
   getStoredUser,
 } from '../lib/api';
 import { ALL_STANDARD_CLASSES, SCHOOL_STAGES } from '../lib/schoolClasses';
@@ -639,14 +640,18 @@ export function ClassroomsPage({
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4000);
+      const jwt = getStoredToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Device-Code': 'salas-usb-hid-hub',
+        'X-Idempotency-Key': idemKey,
+      };
+      if (jwt) {
+        headers['Authorization'] = `Bearer ${jwt}`;
+      }
       const resp = await fetch('/api/v1/salas/leitura', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Device-Token': 'ces-device-token-salas-usb-01',
-          'X-Device-Code': 'salas-usb-hid-hub',
-          'X-Idempotency-Key': idemKey,
-        },
+        headers,
         body: JSON.stringify(payload),
         signal: controller.signal,
       });

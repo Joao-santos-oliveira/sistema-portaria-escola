@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 class GatewaySettings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env", "../.env.example"),
+        env_file=(".env", "../.env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -28,7 +28,7 @@ class GatewaySettings(BaseSettings):
     SCHOOL_TIMEZONE: str = "America/Sao_Paulo"
     BACKEND_API_URL: str = "http://backend:8000"
     PORTARIA_DEVICE_CODE: str = "portaria-principal-01"
-    PORTARIA_DEVICE_TOKEN: str = "ces-device-token-portaria-01"
+    PORTARIA_DEVICE_TOKEN: str = ""
     HIKVISION_DEVICE_SERIAL: str = "DS-K1T804BEF"
 
     # Coleta ativa opcional via ISAPI na LAN/VPN (drena buffer offline de até 100.000 eventos)

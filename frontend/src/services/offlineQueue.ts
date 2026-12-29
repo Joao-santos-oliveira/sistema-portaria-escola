@@ -192,7 +192,6 @@ export interface FlushResult {
 }
 
 export async function flushOfflineQueue(
-  deviceToken = 'ces-device-token-salas-usb-01',
   deviceCode = 'salas-usb-hid-hub'
 ): Promise<FlushResult> {
   const items = await getPendingReadings();
@@ -210,7 +209,6 @@ export async function flushOfflineQueue(
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
-        'X-Device-Token': deviceToken,
         'X-Device-Code': deviceCode,
         'X-Idempotency-Key': item.idempotency_key,
       };
