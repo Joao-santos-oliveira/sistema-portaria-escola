@@ -13,6 +13,15 @@
   }
 }
 
+/* Impede auto-zoom forçado (que não desfaz ao sair do campo) em celulares iOS/Android */
+@media (max-width: 767px) {
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
 /* Hide scrollbar while preserving scroll */
 .no-scrollbar::-webkit-scrollbar {
   display: none;

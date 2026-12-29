@@ -174,12 +174,12 @@ export function AnalyticsBiPage() {
             ))}
           </div>
 
-          <div className="grid grid-cols-2 sm:flex items-center gap-2">
+          <div className="grid grid-cols-1 sm:flex items-center gap-2">
             {/* Filtro opcional por Turma */}
             <select
               value={gradeClass}
               onChange={(e) => setGradeClass(e.target.value)}
-              className="w-full sm:w-auto min-h-[42px] sm:min-h-0 rounded-xl bg-white border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 focus:border-slate-400 focus:outline-none"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 rounded-xl bg-white border border-slate-200 px-3 py-2 text-base sm:text-xs font-semibold text-slate-700 focus:border-slate-400 focus:outline-none"
             >
               <option value="">Todas as Turmas</option>
               {SCHOOL_STAGES.map((stage) => (
@@ -194,14 +194,14 @@ export function AnalyticsBiPage() {
             </select>
 
             {/* Data de Referência */}
-            <div className="min-h-[42px] sm:min-h-0 inline-flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 py-1.5">
-              <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0 hidden sm:inline" />
+            <div className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 py-1.5">
+              <Calendar className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-400 shrink-0" />
               <input
                 type="date"
                 value={referenceDate}
                 onChange={(e) => setReferenceDate(e.target.value)}
                 title="Escolha uma data dentro da semana, mês ou ano desejado"
-                className="w-full text-xs font-semibold text-slate-800 focus:outline-none bg-transparent"
+                className="w-full text-base sm:text-xs font-semibold text-slate-800 focus:outline-none bg-transparent"
               />
             </div>
           </div>

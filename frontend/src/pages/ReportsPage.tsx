@@ -200,7 +200,7 @@ export function ReportsPage() {
             Filtros de Consulta e Exportação
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
               <label className="block text-[11px] font-bold text-slate-600 mb-1">
                 Data Inicial
@@ -212,7 +212,7 @@ export function ReportsPage() {
                   setStartDate(e.target.value);
                   setPage(1);
                 }}
-                className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold focus:bg-white focus:border-ces-green focus:outline-none"
+                className="w-full min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-base sm:text-xs font-semibold focus:bg-white focus:border-ces-green focus:outline-none"
               />
             </div>
 
@@ -227,11 +227,11 @@ export function ReportsPage() {
                   setEndDate(e.target.value);
                   setPage(1);
                 }}
-                className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold focus:bg-white focus:border-ces-green focus:outline-none"
+                className="w-full min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-base sm:text-xs font-semibold focus:bg-white focus:border-ces-green focus:outline-none"
               />
             </div>
 
-            <div className="col-span-2 sm:col-span-1">
+            <div>
               <label className="block text-[11px] font-bold text-slate-600 mb-1">
                 Turma
               </label>
@@ -241,7 +241,7 @@ export function ReportsPage() {
                   setGradeClass(e.target.value);
                   setPage(1);
                 }}
-                className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold focus:bg-white focus:border-ces-green focus:outline-none"
+                className="w-full min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-base sm:text-xs font-semibold focus:bg-white focus:border-ces-green focus:outline-none"
               >
                 <option value="">Todas as Turmas</option>
                 {classes.map((cls) => (
@@ -252,7 +252,7 @@ export function ReportsPage() {
               </select>
             </div>
 
-            <div className="col-span-2 sm:col-span-1">
+            <div>
               <label className="block text-[11px] font-bold text-slate-600 mb-1">
                 Aluno
               </label>
@@ -262,7 +262,7 @@ export function ReportsPage() {
                   setStudentId(e.target.value);
                   setPage(1);
                 }}
-                className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold focus:bg-white focus:border-ces-green focus:outline-none"
+                className="w-full min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-base sm:text-xs font-semibold focus:bg-white focus:border-ces-green focus:outline-none"
               >
                 <option value="">Todos os Alunos</option>
                 {students.map((st) => (
@@ -273,7 +273,7 @@ export function ReportsPage() {
               </select>
             </div>
 
-            <div className="col-span-2 lg:col-span-1">
+            <div className="sm:col-span-2 lg:col-span-1">
               <label className="block text-[11px] font-bold text-slate-600 mb-1">
                 Tipo de Movimentação
               </label>
@@ -283,7 +283,7 @@ export function ReportsPage() {
                   setEventType(e.target.value as AccessEventType | '');
                   setPage(1);
                 }}
-                className="w-full min-h-[42px] sm:min-h-0 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold focus:bg-white focus:border-ces-green focus:outline-none"
+                className="w-full min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-base sm:text-xs font-semibold focus:bg-white focus:border-ces-green focus:outline-none"
               >
                 <option value="">Todos os Tipos</option>
                 <option value="ENTRY">Somente Entradas</option>
