@@ -704,16 +704,17 @@ async def test_sala_vs_diretoria_rbac_and_formatted_xlsx_exports(
     )
     assert forbidden_post.status_code == 403
 
-    # Registrar leitura na sala e validar as 2 planilhas formatadas (.xlsx) com perfil Diretoria
-    await client.post(
+    # Registrar leitura na sala usando apenas o JWT da conta 'sala' (sem X-Device-Token no frontend)
+    jwt_leitura = await client.post(
         "/api/v1/salas/leitura",
-        headers=classroom_device_headers,
+        headers=sala_headers,
         json={
             "sala_id": "sala-08",
             "card_uid": "0003334445",
             "timestamp": "2026-08-27T07:04:00-03:00",
         },
     )
+    assert jwt_leitura.status_code == 200, jwt_leitura.text
 
     chamada_xlsx = await client.get(
         "/api/v1/salas/export-chamada.xlsx?target_date=2026-08-27",

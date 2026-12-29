@@ -660,6 +660,19 @@ export function ClassroomsPage({
       if (!resp.ok) {
         if (resp.status >= 500) {
           await queueOffline();
+        } else if (resp.status === 401 || resp.status === 403) {
+          const count = await enqueueReading({
+            idempotency_key: idemKey,
+            timestamp_leitura: nowIso,
+            turma_efetiva: activeTurma,
+            disciplina_efetiva: effectiveDisciplina,
+            payload,
+            created_at: nowIso,
+          });
+          setPendingCount(count);
+          setSyncState('auth_error');
+          playOfflineAlertBeep();
+          notify('Sessão expirada — leitura salva localmente; faça login para sincronizar.');
         } else {
           const errData = await resp.json().catch(() => ({}));
           notify(errData?.detail || `Erro HTTP ${resp.status}`);

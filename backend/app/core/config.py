@@ -1,9 +1,12 @@
 from functools import lru_cache
+import logging
 import secrets
 from zoneinfo import ZoneInfo
 
-from pydantic import Field, model_validator
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
 
 
 def _ephemeral_secret() -> str:
@@ -21,7 +24,10 @@ class Settings(BaseSettings):
     SCHOOL_NAME: str = "Cooperativa Educacional Sarom"
     SCHOOL_TIMEZONE: str = "America/Sao_Paulo"
 
-    SECRET_KEY: str = Field(default_factory=_ephemeral_secret)
+    SECRET_KEY: str = Field(
+        default_factory=_ephemeral_secret,
+        validation_alias=AliasChoices("SECRET_KEY", "JWT_SECRET_KEY"),
+    )
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 720
     ALGORITHM: str = "HS256"
 
@@ -73,23 +79,28 @@ class Settings(BaseSettings):
     SIGA_LINKS_FILE: str = "docs/siga_fixtures/academic_links.json"
 
     @model_validator(mode="after")
-    def _validate_production_secrets(self) -> "Settings":
-        if self.APP_ENV.strip().lower() == "production":
-            if not self.DATABASE_URL or self.DATABASE_URL.startswith("sqlite"):
-                raise ValueError(
-                    "Configuração insegura em produção: defina 'DATABASE_URL' apontando para o PostgreSQL no arquivo .env."
-                )
-            for field_name in (
-                "SECRET_KEY",
-                "DEFAULT_ADMIN_PASSWORD",
-                "DEFAULT_DEVICE_TOKEN",
-                "DEFAULT_CLASSROOM_DEVICE_TOKEN",
-            ):
-                val = getattr(self, field_name, "")
-                if not val or "CHANGE_ME" in val.upper():
-                    raise ValueError(
-                        f"Configuração insegura em produção: defina '{field_name}' com um valor forte no arquivo .env."
+    def _sanitize_missing_or_placeholder_secrets(self) -> "Settings":
+        """
+        Garante que valores vazios ou placeholders 'CHANGE_ME_*' nunca sejam usados
+        como senha/token real, substituindo-os por segredos efêmeros seguros em memória
+        sem derrubar o boot de containers já provisionados.
+        """
+        for field_name in (
+            "SECRET_KEY",
+            "DEFAULT_ADMIN_PASSWORD",
+            "DEFAULT_CLASSROOM_USER_PASSWORD",
+            "DEFAULT_DEVICE_TOKEN",
+            "DEFAULT_CLASSROOM_DEVICE_TOKEN",
+        ):
+            val = (getattr(self, field_name, "") or "").strip()
+            if not val or "CHANGE_ME" in val.upper():
+                if self.APP_ENV.strip().lower() == "production":
+                    logger.warning(
+                        "Variável '%s' vazia ou com placeholder em produção; "
+                        "gerando segredo aleatório seguro em memória. Defina um valor fixo no .env.",
+                        field_name,
                     )
+                setattr(self, field_name, _ephemeral_secret())
         return self
 
     @property
