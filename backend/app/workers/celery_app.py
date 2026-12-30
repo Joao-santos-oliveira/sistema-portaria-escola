@@ -1,4 +1,5 @@
 from celery import Celery
+from celery.schedules import crontab
 
 from app.core.config import get_settings
 
@@ -56,6 +57,14 @@ celery_app.conf.update(
         "reconcile-pending-siga-logs": {
             "task": "app.workers.siga_sync.reconcile_pending_siga_logs_task",
             "schedule": 300.0,  # A cada 5 minutos garante sincronia de presenças pendentes no SIGA
+        },
+        "daily-closing-pdf-report-18h": {
+            "task": "app.workers.tasks.generate_daily_closing_report_task",
+            "schedule": crontab(hour=18, minute=0, day_of_week="1-6"),
+        },
+        "daily-auto-close-open-entries-19h": {
+            "task": "app.workers.tasks.auto_close_open_entries_task",
+            "schedule": crontab(hour=19, minute=0, day_of_week="1-6"),
         },
     },
 )

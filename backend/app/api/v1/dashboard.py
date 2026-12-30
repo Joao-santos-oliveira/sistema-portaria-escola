@@ -20,7 +20,10 @@ from app.core.security import derive_bi_readonly_key, verify_bi_readonly_key
 from app.models import (
     AccessEvent,
     AccessEventType,
+    DailyClosingReport,
     Device,
+    PresencaAula,
+    PresencaAulaOrigem,
     Student,
     UnknownCardRead,
     User,
@@ -33,6 +36,7 @@ from app.schemas import (
     DashboardSummary,
     EventOperatorActionRequest,
     ForgotCardStudentLookup,
+    FrequentForgotCardItem,
     HourlyFlowPoint,
     ManualAccessRecordRequest,
     OperationalObservationItem,
@@ -45,12 +49,14 @@ from app.schemas import (
     UnknownCardReadSchema,
 )
 from app.services.access_engine import (
+    auto_close_open_school_day_entries,
     compute_school_date,
     get_or_create_system_settings,
     ingest_canonical_events,
     recalculate_student_day,
 )
 from app.services.bi_dashboard_service import (
+    build_and_store_daily_closing_report,
     generate_eod_executive_pdf,
     generate_eod_executive_xlsx,
     generate_period_executive_pdf,
@@ -91,6 +97,8 @@ def serialize_access_event(ev: AccessEvent) -> AccessEventRead:
         is_offline_sync=ev.is_offline_sync,
         recalculated=ev.recalculated,
         rapid_turnaround=ev.rapid_turnaround,
+        auto_closed=bool(getattr(ev, "auto_closed", False)),
+        authorized_by=getattr(ev, "authorized_by", None),
     )
 
 
@@ -572,6 +580,16 @@ async def apply_operator_action_on_event(
 
     if payload.observation is not None:
         ev.observation = payload.observation.strip() or None
+
+    if payload.authorized_by is not None:
+        auth_clean = payload.authorized_by.strip() or None
+        ev.authorized_by = auth_clean
+        if auth_clean:
+            ev.forced_direction = "EXIT"
+            ev.is_ignored = False
+            base_note = (payload.observation or ev.observation or "Saída antecipada liberada").strip()
+            if f"Autorizado por: {auth_clean}" not in base_note:
+                ev.observation = f"{base_note} | Autorizado por: {auth_clean}"
 
     ev.operator_name = current_user.full_name
 
@@ -1295,12 +1313,25 @@ async def create_manual_access_record(
         if payload.forced_direction and payload.forced_direction.upper().strip() in ("ENTRY", "EXIT")
         else None
     )
+    auth_by_clean = (
+        payload.authorized_by.strip()
+        if payload.authorized_by and payload.authorized_by.strip()
+        else None
+    )
+    if auth_by_clean and forced_dir is None:
+        forced_dir = "EXIT"
 
     reason_clean = (
         payload.reason.strip()
         if payload.reason and payload.reason.strip()
-        else "Esqueceu o cartão RFID em casa"
+        else (
+            "Saída antecipada autorizada"
+            if auth_by_clean
+            else "Esqueceu o cartão RFID em casa"
+        )
     )
+    if auth_by_clean and f"Autorizado por: {auth_by_clean}" not in reason_clean:
+        reason_clean = f"{reason_clean} | Autorizado por: {auth_by_clean}"
 
     canonical = CanonicalReadEvent(
         external_event_id=f"manual-{uuid.uuid4().hex[:16]}",
@@ -1315,6 +1346,7 @@ async def create_manual_access_record(
             "operator_email": current_user.email,
             "operator_name": current_user.full_name,
             "reason": reason_clean,
+            "authorized_by": auth_by_clean,
         },
     )
 
@@ -1338,3 +1370,140 @@ async def create_manual_access_record(
         events=[canonical],
         notification_dispatcher=enqueue_notification_safe,
     )
+
+
+@router.post("/portaria/close-day")
+async def trigger_manual_or_scheduled_day_close(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_user: Annotated[User, Depends(require_admin_user)],
+    target_date: date | None = Query(default=None),
+) -> dict[str, int | str]:
+    """
+    Item 1: Fecha todas as entradas em aberto do dia (`target_date`, padrão hoje)
+    marcando 'Saída não registrada no leitor'.
+    """
+    return await auto_close_open_school_day_entries(
+        db,
+        target_date=target_date,
+        operator_label=f"Fechamento Portaria ({current_user.full_name})",
+    )
+
+
+@router.get("/reports/closing-pdf")
+async def download_daily_closing_report_by_class(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_admin_user)],
+    target_date: date | None = Query(default=None),
+    regenerate: bool = Query(default=False),
+) -> StreamingResponse:
+    """
+    Item 15: Retorna o PDF de Fechamento do Dia por Turma (faltas, atrasos,
+    presenças sem cartão, saídas autorizadas e saídas não registradas).
+    Se já tiver sido gerado às 18h e `regenerate=False`, serve instantaneamente;
+    caso contrário, gera/atualiza na hora.
+    """
+    eff_date = target_date or compute_school_date(datetime.now(UTC))
+    if not regenerate:
+        cached = (
+            await db.execute(
+                select(DailyClosingReport).where(
+                    DailyClosingReport.school_date == eff_date
+                )
+            )
+        ).scalar_one_or_none()
+        if cached is not None and cached.pdf_content:
+            fname = f"fechamento_diario_turmas_ces_{eff_date}.pdf"
+            return StreamingResponse(
+                iter([cached.pdf_content]),
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            )
+
+    pdf_bytes, _ = await build_and_store_daily_closing_report(db, eff_date)
+    fname = f"fechamento_diario_turmas_ces_{eff_date}.pdf"
+    return StreamingResponse(
+        iter([pdf_bytes]),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@router.get("/analytics/frequent-forgot-cards", response_model=list[FrequentForgotCardItem])
+async def list_frequent_forgot_card_students(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_admin_user)],
+    days: int = Query(default=30, ge=1, le=365),
+    min_occurrences: int = Query(default=3, ge=1, le=30),
+    reference_date: date | None = Query(default=None),
+    grade_class: str | None = Query(default=None),
+) -> list[FrequentForgotCardItem]:
+    """
+    Item 17: Lista os alunos que esqueceram o cartão RFID em `min_occurrences` (padrão: 3)
+    ou mais dias distintos na janela (`days`, padrão: 30 dias — tanto na portaria quanto
+    na chamada nominal das salas), incluindo contatos dos responsáveis para aviso rápido.
+    """
+    ref_dt = reference_date or compute_school_date(datetime.now(UTC))
+    start_dt = ref_dt - timedelta(days=max(0, days - 1))
+
+    gate_stmt = select(AccessEvent.student_id, AccessEvent.school_date).where(
+        AccessEvent.school_date >= start_dt,
+        AccessEvent.school_date <= ref_dt,
+        AccessEvent.is_manual_entry.is_(True),
+        AccessEvent.is_ignored.is_(False),
+        AccessEvent.auto_closed.is_(False),
+        AccessEvent.student_id.is_not(None),
+    )
+    class_stmt = select(PresencaAula.student_id, PresencaAula.school_date).where(
+        PresencaAula.school_date >= start_dt,
+        PresencaAula.school_date <= ref_dt,
+        PresencaAula.origem == PresencaAulaOrigem.MANUAL_COORDENACAO,
+        PresencaAula.student_id.is_not(None),
+    )
+
+    dates_by_student: dict[int, set[date]] = defaultdict(set)
+    for st_id, s_dt in (await db.execute(gate_stmt)).all():
+        if st_id:
+            dates_by_student[st_id].add(s_dt)
+    for st_id, s_dt in (await db.execute(class_stmt)).all():
+        if st_id:
+            dates_by_student[st_id].add(s_dt)
+
+    qualifying_ids = [
+        sid for sid, dset in dates_by_student.items() if len(dset) >= min_occurrences
+    ]
+    if not qualifying_ids:
+        return []
+
+    st_stmt = (
+        select(Student)
+        .options(selectinload(Student.guardians))
+        .where(Student.id.in_(qualifying_ids), Student.is_active.is_(True))
+    )
+    if grade_class and grade_class.strip():
+        st_stmt = st_stmt.where(Student.grade_class == grade_class.strip())
+
+    students = list((await db.execute(st_stmt)).scalars().all())
+    out: list[FrequentForgotCardItem] = []
+    for st in students:
+        ordered_dates = sorted(dates_by_student[st.id], reverse=True)
+        out.append(
+            FrequentForgotCardItem(
+                student_id=st.id,
+                full_name=st.full_name,
+                enrollment_code=st.enrollment_code,
+                grade_class=st.grade_class,
+                days_count=len(ordered_dates),
+                dates=ordered_dates,
+                guardians=[
+                    {
+                        "name": g.full_name,
+                        "relationship": g.relationship_type,
+                        "phone": g.phone,
+                    }
+                    for g in st.guardians
+                ],
+            )
+        )
+
+    out.sort(key=lambda item: (-item.days_count, pedagogical_sort_key(item.grade_class), item.full_name))
+    return out

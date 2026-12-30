@@ -22,6 +22,7 @@ from app.models import (
     PresencaAula,
     PresencaAulaOrigem,
     PresencaAulaStatus,
+    ProfessorDisciplina,
     Sala,
     SigaSyncStatus,
     Student,
@@ -35,6 +36,8 @@ from app.schemas import (
     GradeHorariaUpdate,
     ManualClassroomAttendanceRequest,
     PresencaAulaRead,
+    ProfessorDisciplinaItem,
+    ProfessorDisciplinaUpsert,
     SalaBatchReadingInput,
     SalaCreate,
     SalaRead,
@@ -45,11 +48,18 @@ from app.schemas import (
 )
 from app.services.access_engine import compute_school_date
 from app.services.classroom_engine import (
+    SPECIAL_SPACES,
     build_siga_idempotency_key,
+    find_overdue_classes_without_attendance,
     find_students_at_gate_but_missing_in_classrooms,
+    get_or_create_special_sala,
     ingest_classroom_readings,
+    normalize_local_code,
+    replicate_presence_to_following_slots,
+    resolve_titular_professor,
     seed_default_14_salas,
     seed_demo_classroom_schedules,
+    space_for_discipline,
 )
 from app.services.export_service import (
     export_class_frequency_summary_to_xlsx,
@@ -96,6 +106,9 @@ def _serialize_presenca(p: PresencaAula) -> PresencaAulaRead:
         origem=p.origem,
         siga_sync_status=p.siga_sync_status,
         observacao=p.observacao,
+        local_aula=getattr(p, "local_aula", None),
+        professor_substituto=getattr(p, "professor_substituto", None),
+        professor_titular=gr.professor_nome if gr else None,
     )
 
 
@@ -134,6 +147,9 @@ async def ingest_sala_leitura(
                     override_disciplina=ev.override_disciplina,
                     override_id=ev.override_id,
                     allow_other_classes=ev.allow_other_classes,
+                    repeat_slots=ev.repeat_slots,
+                    local_aula=ev.local_aula,
+                    substitute_teacher=ev.substitute_teacher,
                 )
             )
 
@@ -318,11 +334,43 @@ async def create_grade_horaria(
             status_code=400, detail="hora_fim deve ser posterior a hora_inicio."
         )
 
+    # Item 9: Se a disciplina for Informática, Artes ou GoMaker e a sala selecionada for
+    # uma sala comum de turma, direciona automaticamente para o espaço respectivo!
+    auto_space = space_for_discipline(payload.disciplina)
+    if auto_space and sala.turma_padrao is not None:
+        all_salas_res = await db.execute(select(Sala))
+        salas_by_code = {s.codigo.strip().lower(): s for s in all_salas_res.scalars().all()}
+        sala = await get_or_create_special_sala(db, salas_by_code, auto_space)
+
+    # Item 11: Se professor_nome não foi preenchido, busca associação titular da turma+disciplina
+    prof_clean = payload.professor_nome.strip() if payload.professor_nome else None
+    if not prof_clean:
+        prof_clean = await resolve_titular_professor(
+            db, payload.turma.strip(), payload.disciplina.strip(), None
+        )
+    else:
+        assoc = (
+            await db.execute(
+                select(ProfessorDisciplina).where(
+                    ProfessorDisciplina.turma == payload.turma.strip(),
+                    ProfessorDisciplina.disciplina == payload.disciplina.strip(),
+                )
+            )
+        ).scalar_one_or_none()
+        if assoc is None:
+            db.add(
+                ProfessorDisciplina(
+                    turma=payload.turma.strip(),
+                    disciplina=payload.disciplina.strip(),
+                    professor_nome=prof_clean,
+                )
+            )
+
     grade = GradeHoraria(
-        sala_id=payload.sala_id,
+        sala_id=sala.id,
         turma=payload.turma.strip(),
         disciplina=payload.disciplina.strip(),
-        professor_nome=payload.professor_nome.strip() if payload.professor_nome else None,
+        professor_nome=prof_clean,
         dia_semana=payload.dia_semana,
         hora_inicio=payload.hora_inicio,
         hora_fim=payload.hora_fim,
@@ -471,6 +519,11 @@ async def get_classroom_daily_summary(
         if current_user.role == "admin"
         else []
     )
+    overdue_classes = (
+        await find_overdue_classes_without_attendance(db, eff_date)
+        if current_user.role == "admin"
+        else []
+    )
 
     return ClassroomSummaryResponse(
         school_date=eff_date,
@@ -483,6 +536,7 @@ async def get_classroom_daily_summary(
         siga_sincronizados=siga_sincronizados,
         siga_falhas=siga_falhas,
         missing_in_classroom_alerts=missing_alerts,
+        classes_without_attendance=overdue_classes,
     )
 
 
@@ -515,8 +569,9 @@ async def list_presencas_aula(
     if status_filter is not None:
         stmt = stmt.where(PresencaAula.status == status_filter)
     if turma and turma.strip():
-        stmt = stmt.join(Student, PresencaAula.student_id == Student.id).where(
-            Student.grade_class == turma.strip()
+        t_clean = turma.strip()
+        stmt = stmt.outerjoin(Student, PresencaAula.student_id == Student.id).where(
+            (Student.grade_class == t_clean) | (PresencaAula.turma_efetiva == t_clean)
         )
 
     stmt = stmt.order_by(PresencaAula.occurred_at.desc(), PresencaAula.id.desc()).limit(limit)
@@ -565,7 +620,14 @@ async def create_manual_classroom_attendance(
         if payload.override_disciplina and payload.override_disciplina.strip()
         else None
     )
+    local_code = normalize_local_code(payload.local_aula)
+    gomaker_mode = local_code == "gomaker"
+    if gomaker_mode:
+        grade = None
+
     effective_disc = override_clean or (grade.disciplina if grade else None)
+    if gomaker_mode and not effective_disc:
+        effective_disc = "Atividade GoMaker"
     if grade is None and not effective_disc:
         raise HTTPException(
             status_code=400,
@@ -573,10 +635,39 @@ async def create_manual_classroom_attendance(
         )
 
     effective_turma = (
-        payload.active_turma.strip()
-        if payload.active_turma and payload.active_turma.strip()
-        else (grade.turma if grade else student.grade_class)
+        student.grade_class
+        if gomaker_mode
+        else (
+            payload.active_turma.strip()
+            if payload.active_turma and payload.active_turma.strip()
+            else (grade.turma if grade else student.grade_class)
+        )
     )
+
+    # Resolver sala especial (Informática / Artes / GoMaker) e professor substituto
+    presenca_sala = sala
+    local_label: str | None = None
+    obs_parts: list[str] = [payload.observacao.strip()] if payload.observacao and payload.observacao.strip() else []
+    space_code = local_code or space_for_discipline(effective_disc)
+    if space_code:
+        all_salas_res = await db.execute(select(Sala))
+        salas_by_code = {s.codigo.strip().lower(): s for s in all_salas_res.scalars().all()}
+        space_sala = await get_or_create_special_sala(db, salas_by_code, space_code)
+        local_label = SPECIAL_SPACES[space_code]
+        if space_code == "gomaker" or space_for_discipline(effective_disc) == space_code:
+            presenca_sala = space_sala
+        else:
+            obs_parts.append(f"Aula realizada na {local_label}")
+
+    substitute = (payload.substitute_teacher or "").strip() or None
+    if substitute:
+        titular = await resolve_titular_professor(db, effective_turma, effective_disc, grade)
+        if titular and titular.strip().lower() != substitute.lower():
+            obs_parts.append(
+                f"Professor(a) {titular} não estava presente; aula conduzida por {substitute}"
+            )
+        else:
+            obs_parts.append(f"Aula conduzida pelo(a) professor(a) {substitute}")
 
     occ = payload.occurred_at or datetime.now(UTC)
     occ_utc = occ if occ.tzinfo else occ.replace(tzinfo=get_settings().school_tz).astimezone(UTC)
@@ -616,7 +707,7 @@ async def create_manual_classroom_attendance(
         return _serialize_presenca(existing)
 
     presenca = PresencaAula(
-        sala_id=sala.id,
+        sala_id=presenca_sala.id,
         grade_horaria_id=grade.id if grade else None,
         student_id=student.id,
         device_id=device.id,
@@ -633,10 +724,23 @@ async def create_manual_classroom_attendance(
         ),
         disciplina_efetiva=effective_disc,
         turma_efetiva=effective_turma,
-        observacao=payload.observacao,
+        local_aula=local_label,
+        professor_substituto=substitute,
+        observacao=" | ".join(obs_parts) if obs_parts else None,
     )
     db.add(presenca)
     await db.flush()
+
+    rep_log_ids: list[int] = []
+    if payload.repeat_slots != 0 and grade is not None:
+        _, rep_log_ids = await replicate_presence_to_following_slots(
+            db,
+            base=presenca,
+            base_grade=grade,
+            student=student,
+            repeat_slots=payload.repeat_slots,
+            effective_turma=effective_turma,
+        )
 
     siga_log: SyncSigaLog | None = None
     if grade is not None:
@@ -666,6 +770,8 @@ async def create_manual_classroom_attendance(
 
     if siga_log is not None:
         enqueue_siga_sync_safe(siga_log.id)
+    for r_lid in rep_log_ids:
+        enqueue_siga_sync_safe(r_lid)
 
     loaded = (
         await db.execute(
@@ -799,8 +905,9 @@ async def export_chamada_salas_xlsx(
         .where(PresencaAula.school_date == eff_date)
     )
     if turma and turma.strip():
-        stmt = stmt.join(Student, PresencaAula.student_id == Student.id).where(
-            Student.grade_class == turma.strip()
+        t_clean = turma.strip()
+        stmt = stmt.outerjoin(Student, PresencaAula.student_id == Student.id).where(
+            (Student.grade_class == t_clean) | (PresencaAula.turma_efetiva == t_clean)
         )
     stmt = stmt.order_by(PresencaAula.occurred_at.asc(), PresencaAula.id.asc())
     rows = list((await db.execute(stmt)).scalars().all())
@@ -949,3 +1056,130 @@ async def requeue_failed_siga_logs(
         enqueue_siga_sync_safe(log.id)
 
     return {"requeued": len(rows)}
+
+
+# ==============================================================================
+# 6. Associação Editável de Professores Titulares por Turma/Sala e Disciplina
+# ==============================================================================
+@router.get("/salas/professores", response_model=list[ProfessorDisciplinaItem])
+async def list_professores_disciplinas(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+    turma: str | None = Query(default=None),
+) -> list[ProfessorDisciplinaItem]:
+    """
+    Item 11: Lista os professores titulares associados a cada disciplina por turma,
+    combinando a tabela `professores_disciplinas` com os horários cadastrados na `GradeHoraria`.
+    """
+    assoc_stmt = select(ProfessorDisciplina)
+    grade_stmt = select(GradeHoraria).where(GradeHoraria.is_active.is_(True))
+    if turma and turma.strip():
+        t_clean = turma.strip()
+        assoc_stmt = assoc_stmt.where(ProfessorDisciplina.turma == t_clean)
+        grade_stmt = grade_stmt.where(GradeHoraria.turma == t_clean)
+
+    assocs = list((await db.execute(assoc_stmt)).scalars().all())
+    grades = list((await db.execute(grade_stmt)).scalars().all())
+
+    merged: dict[tuple[str, str], dict[str, str | int | None]] = {}
+    for g in grades:
+        key = (g.turma, g.disciplina)
+        entry = merged.setdefault(
+            key,
+            {
+                "turma": g.turma,
+                "disciplina": g.disciplina,
+                "professor_nome": g.professor_nome,
+                "aulas_semana": 0,
+            },
+        )
+        entry["aulas_semana"] = int(entry["aulas_semana"] or 0) + 1
+        if not entry["professor_nome"] and g.professor_nome:
+            entry["professor_nome"] = g.professor_nome
+
+    for a in assocs:
+        key = (a.turma, a.disciplina)
+        entry = merged.setdefault(
+            key,
+            {
+                "turma": a.turma,
+                "disciplina": a.disciplina,
+                "professor_nome": a.professor_nome,
+                "aulas_semana": 0,
+            },
+        )
+        entry["professor_nome"] = a.professor_nome
+
+    items = [
+        ProfessorDisciplinaItem(
+            turma=str(v["turma"]),
+            disciplina=str(v["disciplina"]),
+            professor_nome=str(v["professor_nome"]) if v["professor_nome"] else None,
+            aulas_semana=int(v["aulas_semana"] or 0),
+        )
+        for v in merged.values()
+    ]
+    items.sort(key=lambda i: (pedagogical_sort_key(i.turma), i.disciplina.lower()))
+    return items
+
+
+@router.put("/salas/professores", response_model=ProfessorDisciplinaItem)
+async def upsert_professor_disciplina(
+    payload: ProfessorDisciplinaUpsert,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_admin_user)],
+) -> ProfessorDisciplinaItem:
+    """
+    Item 11: Associa ou altera o professor titular de uma disciplina em uma turma/sala,
+    atualizando opcionalmente todas as aulas correspondentes na `GradeHoraria`.
+    """
+    t_clean = payload.turma.strip()
+    d_clean = payload.disciplina.strip()
+    p_clean = payload.professor_nome.strip() if payload.professor_nome else ""
+
+    assoc = (
+        await db.execute(
+            select(ProfessorDisciplina).where(
+                ProfessorDisciplina.turma == t_clean,
+                ProfessorDisciplina.disciplina == d_clean,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if p_clean:
+        if assoc is None:
+            assoc = ProfessorDisciplina(
+                turma=t_clean,
+                disciplina=d_clean,
+                professor_nome=p_clean,
+            )
+            db.add(assoc)
+        else:
+            assoc.professor_nome = p_clean
+    elif assoc is not None:
+        await db.delete(assoc)
+
+    matching_grades = list(
+        (
+            await db.execute(
+                select(GradeHoraria).where(
+                    GradeHoraria.turma == t_clean,
+                    GradeHoraria.disciplina == d_clean,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if payload.apply_to_grades:
+        for gr in matching_grades:
+            gr.professor_nome = p_clean or None
+
+    await db.commit()
+    active_cnt = sum(1 for g in matching_grades if g.is_active)
+    return ProfessorDisciplinaItem(
+        turma=t_clean,
+        disciplina=d_clean,
+        professor_nome=p_clean or None,
+        aulas_semana=active_cnt,
+    )

@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     Boolean,
+    LargeBinary,
     Date,
     DateTime,
     Enum,
@@ -189,6 +190,8 @@ class AccessEvent(Base):
     is_offline_sync: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     recalculated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     rapid_turnaround: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    auto_closed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    authorized_by: Mapped[str | None] = mapped_column(String(160), nullable=True)
     raw_payload: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
     device: Mapped["Device"] = relationship(back_populates="events")
@@ -359,6 +362,8 @@ class PresencaAula(Base):
     )
     disciplina_efetiva: Mapped[str | None] = mapped_column(String(160), nullable=True)
     turma_efetiva: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    local_aula: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    professor_substituto: Mapped[str | None] = mapped_column(String(200), nullable=True)
     observacao: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     sala: Mapped["Sala"] = relationship(back_populates="presencas")
@@ -408,3 +413,34 @@ class SyncSigaLog(Base):
     student: Mapped["Student"] = relationship()
     grade_horaria: Mapped["GradeHoraria"] = relationship()
 
+
+
+class ProfessorDisciplina(Base):
+    """Associação editável entre (turma/sala, disciplina) e o professor titular."""
+
+    __tablename__ = "professores_disciplinas"
+    __table_args__ = (
+        UniqueConstraint("turma", "disciplina", name="uq_professor_turma_disciplina"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    turma: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
+    disciplina: Mapped[str] = mapped_column(String(160), nullable=False)
+    professor_nome: Mapped[str] = mapped_column(String(200), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class DailyClosingReport(Base):
+    """PDF de fechamento diário (por turma) gerado automaticamente às 18h."""
+
+    __tablename__ = "daily_closing_reports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    school_date: Mapped[date] = mapped_column(Date, unique=True, index=True, nullable=False)
+    generated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    pdf_content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    summary: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)

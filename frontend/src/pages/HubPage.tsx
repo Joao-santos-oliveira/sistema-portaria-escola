@@ -8,14 +8,18 @@ import {
   Building2,
   CalendarDays,
   CheckCircle2,
-  Clock,
+  Download,
   FileSpreadsheet,
   RefreshCw,
   Settings,
   ShieldCheck,
   Users,
 } from 'lucide-react';
-import { apiRequest, getStoredUser } from '../lib/api';
+import {
+  apiRequest,
+  downloadAuthenticatedFile,
+  getStoredUser,
+} from '../lib/api';
 import { ClassroomSummary, DashboardSummary, User } from '../types';
 
 const secondaryShortcuts = [
@@ -58,6 +62,7 @@ export function HubPage() {
   const [gateSummary, setGateSummary] = useState<DashboardSummary | null>(null);
   const [classSummary, setClassSummary] = useState<ClassroomSummary | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [downloadingClosing, setDownloadingClosing] = useState(false);
 
   const loadOverview = useCallback(async () => {
     setRefreshing(true);
@@ -76,6 +81,19 @@ export function HubPage() {
   useEffect(() => {
     loadOverview();
   }, [loadOverview]);
+
+  const handleDownloadClosingPdf = async () => {
+    setDownloadingClosing(true);
+    try {
+      const dt = gateSummary?.school_date || 'hoje';
+      await downloadAuthenticatedFile(
+        '/api/v1/reports/closing-pdf',
+        `fechamento_diario_turmas_ces_${dt}.pdf`
+      );
+    } finally {
+      setDownloadingClosing(false);
+    }
+  };
 
   const rawDateLabel = new Date().toLocaleDateString('pt-BR', {
     weekday: 'long',
@@ -99,159 +117,145 @@ export function HubPage() {
   const unknownCards = gateSummary?.unknown_cards_today ?? 0;
   const blockedExits = gateSummary?.blocked_early_exits_today ?? 0;
   const missingInClass = classSummary?.missing_in_classroom_alerts.length ?? 0;
+  const overdueClasses = classSummary?.classes_without_attendance?.length ?? 0;
   const sigaFailed = classSummary?.siga_falhas ?? 0;
-  const totalAlerts = unknownCards + blockedExits + missingInClass + sigaFailed;
+  const totalAlerts =
+    unknownCards + blockedExits + missingInClass + overdueClasses + sigaFailed;
 
   return (
     <div className="space-y-5 sm:space-y-7">
       {/* =================================================================== */}
-      {/* PAINEL EXECUTIVO SUPERIOR — CLEAN INSTITUTIONAL WHITE CARD          */}
+      {/* CABEÇALHO EXECUTIVO LIMPO (SEM LOGO DUPLICADA / SEM CARD CONFUSO)   */}
       {/* =================================================================== */}
-      <section className="relative rounded-2xl sm:rounded-3xl bg-white border border-slate-200/90 shadow-xs overflow-hidden">
-        {/* Barra superior de identidade institucional CES Sarom */}
-        <div className="h-1.5 w-full bg-gradient-to-r from-[#14532D] via-emerald-600 to-amber-500" />
+      <section className="rounded-2xl bg-slate-900 text-white shadow-sm overflow-hidden">
+        <div className="h-1 w-full bg-gradient-to-r from-emerald-500 via-emerald-400 to-amber-400" />
 
-        <div className="p-4 sm:p-7 lg:p-8 space-y-5 sm:space-y-6">
-          {/* Linha 1: Identidade, Data, Status Operacional e Atualização */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start sm:items-center gap-3.5 sm:gap-4 min-w-0">
-              <div className="hidden sm:flex h-13 w-13 rounded-2xl bg-slate-50 border border-slate-200/90 p-2 items-center justify-center shrink-0">
-                <img
-                  src="/logo-ces.png"
-                  alt="CES Sarom"
-                  className="h-full w-full object-contain"
-                />
+        <div className="p-4 sm:px-7 sm:py-6 space-y-4 sm:space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-5">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/25 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  Painel da Diretoria
+                </span>
+                <span className="text-slate-400 font-medium">{todayLabel}</span>
               </div>
 
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 px-2.5 py-0.5 text-[11px] font-bold text-emerald-900">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
-                    Painel da Diretoria • Olá, {firstName}
-                  </span>
-
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
-                    <Clock className="h-3.5 w-3.5 text-slate-400" />
-                    {todayLabel}
-                  </span>
-                </div>
-
-                <h1 className="text-xl sm:text-2xl lg:text-[28px] font-extrabold tracking-tight text-slate-900 leading-tight">
-                  Cooperativa Educacional Sarom
-                </h1>
-              </div>
+              <h1 className="text-lg sm:text-2xl font-extrabold tracking-tight text-white">
+                Olá, {firstName} — Resumo Operacional do Dia
+              </h1>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 self-start lg:self-center">
+            <div className="flex flex-wrap items-center gap-2">
               {totalAlerts > 0 ? (
-                <span className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs font-bold text-amber-900">
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-                  <span>
-                    {totalAlerts} atenção(ões) operacional(is) hoje
-                  </span>
-                </span>
+                <Link
+                  to="/salas/direcao"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400/15 border border-amber-400/35 hover:bg-amber-400/25 px-3 py-2 text-xs font-bold text-amber-200 transition-colors touch-manipulation"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                  <span>{totalAlerts} atenção(ões) hoje</span>
+                </Link>
               ) : (
-                <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50/80 border border-emerald-200/80 px-3 py-2 text-xs font-semibold text-emerald-900">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                  <span>Portaria e 14 salas operando normalmente</span>
+                <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/25 px-3 py-2 text-xs font-semibold text-emerald-200">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                  <span>Operação normal</span>
                 </span>
               )}
+
+              <button
+                type="button"
+                onClick={handleDownloadClosingPdf}
+                disabled={downloadingClosing}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 active:bg-white/20 border border-white/15 px-3 py-2 text-xs font-bold text-white transition-colors touch-manipulation disabled:opacity-50"
+                title="Baixar Relatório PDF de Fechamento Diário por Turma (faltas, atrasos, sem cartão e saídas)"
+              >
+                <Download className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                <span>
+                  {downloadingClosing ? 'Gerando...' : 'Fechamento PDF'}
+                </span>
+              </button>
 
               <button
                 type="button"
                 onClick={loadOverview}
                 disabled={refreshing}
                 aria-label="Atualizar indicadores"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:bg-slate-100 px-3.5 py-2 text-xs font-bold text-slate-700 shadow-2xs transition-colors touch-manipulation disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 active:bg-white/20 border border-white/15 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors touch-manipulation disabled:opacity-50"
               >
                 <RefreshCw
-                  className={`h-3.5 w-3.5 text-emerald-700 ${
-                    refreshing ? 'animate-spin' : ''
-                  }`}
+                  className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
                 />
-                <span>Atualizar</span>
+                <span className="hidden sm:inline">Atualizar</span>
               </button>
             </div>
           </div>
 
-          {/* Linha 2: 4 KPIs Executivos da Escola (2x2 no celular, 4 colunas no desktop) */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 pt-1 border-t border-slate-100">
-            <div className="rounded-2xl bg-slate-50/80 border border-slate-200/80 p-3.5 sm:p-4 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">
-                  Alunos Ativos
-                </span>
-                <Users className="h-4 w-4 text-slate-400 shrink-0" />
-              </div>
-              <div className="mt-2 flex items-baseline justify-between gap-2">
-                <strong className="text-2xl sm:text-3xl font-extrabold text-slate-900 tabular-nums">
+          {/* Faixa Compacta de Indicadores Informativos (Não clicável -> zero confusão com botões no celular) */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 pt-3.5 border-t border-white/10">
+            <div className="rounded-xl bg-white/[0.06] px-3.5 py-2.5 sm:px-4 sm:py-3">
+              <span className="block text-[11px] font-medium text-slate-400 truncate">
+                Alunos Ativos
+              </span>
+              <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                <strong className="text-xl sm:text-2xl font-extrabold text-white tabular-nums">
                   {totalStudents ?? '—'}
                 </strong>
-                <span className="text-[11px] font-medium text-slate-400 truncate">
+                <span className="text-[10px] sm:text-[11px] text-slate-400 truncate">
                   matriculados
                 </span>
               </div>
             </div>
 
-            <div className="rounded-2xl bg-emerald-50/55 border border-emerald-200/80 p-3.5 sm:p-4 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] sm:text-xs font-bold text-emerald-900 truncate">
-                  Na Escola Agora
-                </span>
-                <ShieldCheck className="h-4 w-4 text-emerald-700 shrink-0" />
-              </div>
-              <div className="mt-2 flex items-baseline justify-between gap-2">
-                <strong className="text-2xl sm:text-3xl font-extrabold text-emerald-900 tabular-nums">
+            <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/25 px-3.5 py-2.5 sm:px-4 sm:py-3">
+              <span className="block text-[11px] font-semibold text-emerald-200 truncate">
+                Na Escola Agora
+              </span>
+              <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                <strong className="text-xl sm:text-2xl font-extrabold text-emerald-300 tabular-nums">
                   {insideCount ?? '—'}
                 </strong>
-                <span className="inline-flex items-center rounded-full bg-white border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-800 tabular-nums">
+                <span className="text-[10px] sm:text-[11px] font-bold text-emerald-200 tabular-nums">
                   {attendanceRate}% hoje
                 </span>
               </div>
             </div>
 
-            <div className="rounded-2xl bg-slate-50/80 border border-slate-200/80 p-3.5 sm:p-4 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">
-                  Leituras em Sala
-                </span>
-                <BookOpenCheck className="h-4 w-4 text-amber-600 shrink-0" />
-              </div>
-              <div className="mt-2 flex items-baseline justify-between gap-2">
-                <strong className="text-2xl sm:text-3xl font-extrabold text-slate-900 tabular-nums">
+            <div className="rounded-xl bg-white/[0.06] px-3.5 py-2.5 sm:px-4 sm:py-3">
+              <span className="block text-[11px] font-medium text-slate-400 truncate">
+                Presenças em Sala
+              </span>
+              <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                <strong className="text-xl sm:text-2xl font-extrabold text-white tabular-nums">
                   {classPresences ?? '—'}
                 </strong>
-                <span className="text-[11px] font-semibold text-slate-500 truncate">
-                  {activeRooms} salas ativas
+                <span className="text-[10px] sm:text-[11px] text-slate-400 truncate">
+                  {activeRooms} salas
                 </span>
               </div>
             </div>
 
-            <div className="rounded-2xl bg-slate-50/80 border border-slate-200/80 p-3.5 sm:p-4 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">
-                  Diário SIGA
-                </span>
-                <Building2 className="h-4 w-4 text-slate-400 shrink-0" />
-              </div>
-              <div className="mt-2 flex items-baseline justify-between gap-2">
-                <strong className="text-2xl sm:text-3xl font-extrabold text-slate-900 tabular-nums">
+            <div className="rounded-xl bg-white/[0.06] px-3.5 py-2.5 sm:px-4 sm:py-3">
+              <span className="block text-[11px] font-medium text-slate-400 truncate">
+                Diário SIGA
+              </span>
+              <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                <strong className="text-xl sm:text-2xl font-extrabold text-white tabular-nums">
                   {sigaSynced ?? '—'}
                 </strong>
                 <span
-                  className={`text-[11px] font-semibold truncate ${
+                  className={`text-[10px] sm:text-[11px] font-semibold truncate ${
                     sigaFailed > 0
-                      ? 'text-rose-700'
+                      ? 'text-rose-300'
                       : sigaPending > 0
-                      ? 'text-amber-700'
-                      : 'text-emerald-700'
+                      ? 'text-amber-300'
+                      : 'text-emerald-300'
                   }`}
                 >
                   {sigaFailed > 0
                     ? `${sigaFailed} falha(s)`
                     : sigaPending > 0
                     ? `${sigaPending} na fila`
-                    : 'sincronizado'}
+                    : 'em dia'}
                 </span>
               </div>
             </div>
@@ -265,7 +269,7 @@ export function HubPage() {
       <div className="space-y-2.5">
         <div className="flex items-center justify-between px-0.5">
           <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-            Módulos Operacionais em Tempo Real
+            Acessar Módulos Operacionais
           </h2>
         </div>
 
@@ -284,13 +288,11 @@ export function HubPage() {
                       <ShieldCheck className="h-5 w-5 sm:h-6 sm:w-6" />
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-lg sm:text-2xl font-extrabold text-slate-900 group-hover:text-emerald-700 transition-colors truncate">
-                          Controle de Portaria
-                        </h3>
-                      </div>
+                      <h3 className="text-lg sm:text-2xl font-extrabold text-slate-900 group-hover:text-emerald-700 transition-colors truncate">
+                        Controle de Portaria
+                      </h3>
                       <p className="text-xs sm:text-sm text-slate-500 mt-0.5 leading-snug">
-                        Entradas, saídas ao vivo e acesso sem cartão
+                        Entradas, saídas autorizadas e acesso sem cartão
                       </p>
                     </div>
                   </div>
@@ -352,8 +354,8 @@ export function HubPage() {
 
             <div className="bg-slate-50/80 border-t border-slate-100 px-4 sm:px-7 py-2.5 flex items-center justify-between text-xs">
               <span className="text-slate-500 font-medium">
-                Frequência hoje:{' '}
-                <strong className="text-slate-800">{attendanceRate}%</strong>
+                Fechamento automático:{' '}
+                <strong className="text-slate-700">19:00</strong>
               </span>
               <Link
                 to="/portaria"
@@ -425,10 +427,16 @@ export function HubPage() {
               </div>
 
               <div>
-                {missingInClass > 0 || sigaFailed > 0 ? (
+                {overdueClasses > 0 || missingInClass > 0 || sigaFailed > 0 ? (
                   <div className="flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-amber-900 bg-amber-50 border border-amber-200/90 rounded-xl px-3.5 py-2.5 sm:px-4 sm:py-3">
                     <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
                     <span className="line-clamp-2">
+                      {overdueClasses > 0
+                        ? `${overdueClasses} aula(s) encerrada(s) sem chamada`
+                        : ''}
+                      {overdueClasses > 0 && (missingInClass > 0 || sigaFailed > 0)
+                        ? ' • '
+                        : ''}
                       {missingInClass > 0
                         ? `${missingInClass} aluno(s) na escola sem leitura em sala`
                         : ''}

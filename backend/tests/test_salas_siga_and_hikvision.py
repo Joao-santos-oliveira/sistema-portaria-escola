@@ -952,3 +952,326 @@ async def test_out_of_hours_17h_override_disciplina_manual_and_undo_attendance(
     assert re_scan.status_code == 200
     assert re_scan.json()["registered"] == 1
 
+
+@pytest.mark.asyncio
+async def test_approved_day_to_day_school_operations_suite(
+    client: httpx.AsyncClient,
+    admin_headers: dict[str, str],
+    device_headers: dict[str, str],
+    classroom_device_headers: dict[str, str],
+):
+    """
+    Valida todos os itens operacionais aprovados para o dia a dia da CES Sarom:
+    - Item 1: Fechamento automático de entradas em aberto às 19h (`auto_closed=True`).
+    - Item 4: Saída antecipada autorizada (`authorized_by`) liberando bloqueio anti-engano.
+    - Item 5: Alerta de aula encerrada sem chamada (`classes_without_attendance`, apenas após `hora_fim`).
+    - Item 6: Chamada repetida (`repeat_slots=1` / `-1`) replicando para os horários seguintes da turma.
+    - Item 9: Informática e Artes indo automaticamente para as salas especiais na Grade e na Chamada;
+              História na Sala de Informática ficando como observação; GoMaker aceitando multiturmas.
+    - Item 11: Associação editável de professor titular por turma/disciplina + observação automática
+               quando há professor substituto.
+    - Item 15: PDF de Fechamento Diário por Turma (`/api/v1/reports/closing-pdf`) gerado e persistido.
+    - Item 16: Relógio do PC da sala errado (> 2 min em leitura online) corrigido pelo horário do servidor.
+    - Item 17: Lista de alunos com 3 ou mais esquecimentos de cartão em 30 dias (`/api/v1/analytics/frequent-forgot-cards`).
+    """
+    await client.post("/api/v1/salas/seed-14", headers=admin_headers)
+    salas = (await client.get("/api/v1/salas", headers=admin_headers)).json()
+    sala_09 = next(s for s in salas if s["codigo"] == "sala-09")  # 7º Ano EF
+
+    # 1. Cadastrar horários de Segunda-feira (weekday=0 -> 2026-08-17):
+    # - 07:00–07:50 Geografia (sala-09)
+    # - 07:50–08:40 História (sala-09)
+    # - 08:40–09:30 Informática (passando sala-09, deve ir AUTOMATICAMENTE para sala-informatica!)
+    # - 09:45–10:35 Artes (passando sala-09, deve ir AUTOMATICAMENTE para sala-artes!)
+    await client.put(
+        "/api/v1/salas/professores",
+        headers=admin_headers,
+        json={
+            "turma": "7º Ano EF",
+            "disciplina": "Geografia",
+            "professor_nome": "Prof. Roberto",
+            "apply_to_grades": True,
+        },
+    )
+
+    g_geo = (
+        await client.post(
+            "/api/v1/salas/grades",
+            headers=admin_headers,
+            json={
+                "sala_id": sala_09["id"],
+                "turma": "7º Ano EF",
+                "disciplina": "Geografia",
+                "dia_semana": 0,
+                "hora_inicio": "07:00:00",
+                "hora_fim": "07:50:00",
+            },
+        )
+    ).json()
+    # Professor titular foi puxado automaticamente da associação!
+    assert g_geo["professor_nome"] == "Prof. Roberto"
+
+    await client.post(
+        "/api/v1/salas/grades",
+        headers=admin_headers,
+        json={
+            "sala_id": sala_09["id"],
+            "turma": "7º Ano EF",
+            "disciplina": "História",
+            "professor_nome": "Prof. Eduardo",
+            "dia_semana": 0,
+            "hora_inicio": "07:50:00",
+            "hora_fim": "08:40:00",
+        },
+    )
+
+    g_info = (
+        await client.post(
+            "/api/v1/salas/grades",
+            headers=admin_headers,
+            json={
+                "sala_id": sala_09["id"],
+                "turma": "7º Ano EF",
+                "disciplina": "Informática",
+                "dia_semana": 0,
+                "hora_inicio": "08:40:00",
+                "hora_fim": "09:30:00",
+            },
+        )
+    ).json()
+    assert g_info["sala_codigo"] == "sala-informatica"
+
+    g_artes = (
+        await client.post(
+            "/api/v1/salas/grades",
+            headers=admin_headers,
+            json={
+                "sala_id": sala_09["id"],
+                "turma": "7º Ano EF",
+                "disciplina": "Artes",
+                "dia_semana": 0,
+                "hora_inicio": "09:45:00",
+                "hora_fim": "10:35:00",
+            },
+        )
+    ).json()
+    assert g_artes["sala_codigo"] == "sala-artes"
+
+    # Cadastrar 2 alunos (7º Ano EF e 9º Ano EF)
+    st_7 = (
+        await client.post(
+            "/api/v1/students",
+            headers=admin_headers,
+            json={
+                "full_name": "Mariana Setimo",
+                "enrollment_code": "CES-DAY-07",
+                "grade_class": "7º Ano EF",
+                "card_uid": "0009070001",
+            },
+        )
+    ).json()
+    g_resp = await client.post(
+        "/api/v1/students/guardians",
+        headers=admin_headers,
+        json={
+            "student_id": st_7["id"],
+            "full_name": "Paula Setimo",
+            "relationship_type": "Mãe",
+            "phone": "37999990007",
+        },
+    )
+    assert g_resp.status_code == 201
+
+    st_9 = (
+        await client.post(
+            "/api/v1/students",
+            headers=admin_headers,
+            json={
+                "full_name": "Lucas Nono",
+                "enrollment_code": "CES-DAY-09",
+                "grade_class": "9º Ano EF",
+                "card_uid": "0009090002",
+            },
+        )
+    ).json()
+
+    # Item 5: Como 2026-08-17 é data passada, antes de qualquer chamada todas as 4 aulas aparecem vencidas
+    resumo_init = (
+        await client.get("/api/v1/salas/resumo?target_date=2026-08-17", headers=admin_headers)
+    ).json()
+    assert len(resumo_init["classes_without_attendance"]) == 4
+
+    # Item 6 + Item 11 + Item 9:
+    # Mariana passa o cartão às 07:05 (em lote offline para preservar data histórica 2026-08-17),
+    # com professor substituto ("Profª. Carla"), aula realizada na Sala de Informática,
+    # e `repeat_slots=1` (vale também para a 2ª aula das 07:50 História)!
+    scan_rep = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "sala_id": "sala-09",
+            "card_uid": "0009070001",
+            "timestamp": "2026-08-17T07:05:00-03:00",
+            "is_offline_sync": True,
+            "active_turma": "7º Ano EF",
+            "repeat_slots": 1,
+            "local_aula": "sala-informatica",
+            "substitute_teacher": "Profª. Carla",
+        },
+    )
+    assert scan_rep.status_code == 200, scan_rep.text
+    sr_item = scan_rep.json()["results"][0]
+    assert sr_item["attendance_status"] == "PRESENT"
+    assert sr_item["replicated_slots"] == 1
+
+    pres_7 = (
+        await client.get(
+            "/api/v1/salas/presencas?target_date=2026-08-17&turma=7º%20Ano%20EF",
+            headers=admin_headers,
+        )
+    ).json()
+    assert len(pres_7) == 2
+    p_geo = next(p for p in pres_7 if p["disciplina"] == "Geografia")
+    assert "Aula realizada na Sala de Informática" in (p_geo["observacao"] or "")
+    assert "Professor(a) Prof. Roberto não estava presente; aula conduzida por Profª. Carla" in (
+        p_geo["observacao"] or ""
+    )
+    p_hist = next(p for p in pres_7 if p["disciplina"] == "História")
+    assert "Chamada repetida" in (p_hist["observacao"] or "")
+
+    # Item 9 (GoMaker multiturma): Lucas (9º Ano EF) passa o cartão num terminal do 7º Ano EF em modo GoMaker
+    scan_gomaker = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "sala_id": "sala-09",
+            "card_uid": "0009090002",
+            "timestamp": "2026-08-17T10:00:00-03:00",
+            "is_offline_sync": True,
+            "active_turma": "7º Ano EF",
+            "local_aula": "gomaker",
+        },
+    )
+    assert scan_gomaker.status_code == 200
+    gm_res = scan_gomaker.json()["results"][0]
+    assert gm_res["attendance_status"] == "PRESENT"
+    assert gm_res["disciplina"] == "Atividade GoMaker"
+
+    # Item 16: Relógio do PC da sala atrasado em 25 minutos numa leitura ONLINE (`is_offline_sync=False`)
+    from datetime import UTC, datetime, timedelta
+
+    skewed_ts = (datetime.now(UTC) - timedelta(minutes=25)).isoformat()
+    scan_skew = await client.post(
+        "/api/v1/salas/leitura",
+        headers=classroom_device_headers,
+        json={
+            "sala_id": "sala-09",
+            "card_uid": "0009070001",
+            "timestamp": skewed_ts,
+            "is_offline_sync": False,
+            "active_turma": "7º Ano EF",
+            "override_disciplina": "Revisão Relógio",
+        },
+    )
+    assert scan_skew.status_code == 200
+    skew_occ = datetime.fromisoformat(scan_skew.json()["results"][0]["occurred_at"])
+    assert abs((datetime.now(UTC) - skew_occ).total_seconds()) < 30
+
+    # Item 4: Saída antecipada autorizada na Portaria liberando `BLOCKED_EARLY_EXIT`
+    await client.post(
+        "/api/v1/ingest/events",
+        headers=device_headers,
+        json={
+            "event_id": "gate-mari-0700",
+            "card_uid": "0009070001",
+            "occurred_at": "2026-08-17T07:00:00-03:00",
+        },
+    )
+    blocked_tap = await client.post(
+        "/api/v1/ingest/events",
+        headers=device_headers,
+        json={
+            "event_id": "gate-mari-0706",
+            "card_uid": "0009070001",
+            "occurred_at": "2026-08-17T07:06:00-03:00",
+        },
+    )
+    assert blocked_tap.json()["results"][0]["event_type"] == "BLOCKED_EARLY_EXIT"
+
+    ev_list = (
+        await client.get(
+            "/api/v1/reports/events?start_date=2026-08-17&end_date=2026-08-17",
+            headers=admin_headers,
+        )
+    ).json()["items"]
+    blocked_ev_id = next(e["id"] for e in ev_list if e["external_event_id"] == "gate-mari-0706")
+
+    auth_exit_resp = await client.patch(
+        f"/api/v1/events/{blocked_ev_id}/operator-action",
+        headers=admin_headers,
+        json={
+            "authorized_by": "Mãe Paula Setimo",
+            "observation": "Consulta odontológica",
+        },
+    )
+    assert auth_exit_resp.status_code == 200
+    assert auth_exit_resp.json()["event_type"] == "EXIT"
+    assert auth_exit_resp.json()["authorized_by"] == "Mãe Paula Setimo"
+
+    # Item 1: Lucas entra às 07:02 e não passa cartão na saída -> fechamento das 19h encerra com `auto_closed=True`
+    await client.post(
+        "/api/v1/ingest/events",
+        headers=device_headers,
+        json={
+            "event_id": "gate-lucas-0702",
+            "card_uid": "0009090002",
+            "occurred_at": "2026-08-17T07:02:00-03:00",
+        },
+    )
+    close_resp = await client.post(
+        "/api/v1/portaria/close-day?target_date=2026-08-17",
+        headers=admin_headers,
+    )
+    assert close_resp.status_code == 200
+    assert close_resp.json()["closed_count"] == 1
+    # Rodar uma 2ª vez é idempotente (0 novos fechamentos)
+    close_again = await client.post(
+        "/api/v1/portaria/close-day?target_date=2026-08-17",
+        headers=admin_headers,
+    )
+    assert close_again.json()["closed_count"] == 0
+
+    # Item 15: Gerar e baixar o PDF de Fechamento Diário por Turma
+    pdf_resp = await client.get(
+        "/api/v1/reports/closing-pdf?target_date=2026-08-17",
+        headers=admin_headers,
+    )
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.content.startswith(b"%PDF")
+
+    # Item 17: Mariana esquece o cartão em 3 dias distintos no mês -> aparece na lista de alerta com telefone da mãe
+    for day_str in ("2026-08-18", "2026-08-19", "2026-08-20"):
+        r_man = await client.post(
+            "/api/v1/events/manual",
+            headers=admin_headers,
+            json={
+                "student_id": st_7["id"],
+                "occurred_at": f"{day_str}T07:05:00-03:00",
+                "forced_direction": "ENTRY",
+                "reason": "Esqueceu o cartão em casa",
+            },
+        )
+        assert r_man.status_code == 200
+
+    forgot_list = (
+        await client.get(
+            "/api/v1/analytics/frequent-forgot-cards?reference_date=2026-08-25&days=30&min_occurrences=3",
+            headers=admin_headers,
+        )
+    ).json()
+    assert len(forgot_list) == 1
+    assert forgot_list[0]["student_id"] == st_7["id"]
+    assert forgot_list[0]["days_count"] == 3
+    assert forgot_list[0]["guardians"][0]["phone"] == "37999990007"
+
+

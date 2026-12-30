@@ -6,6 +6,8 @@ import {
   Copy,
   Check,
   Calendar,
+  AlertTriangle,
+  Phone,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -13,7 +15,11 @@ import {
   formatDateOnlyBR,
 } from '../lib/api';
 import { SCHOOL_STAGES } from '../lib/schoolClasses';
-import { PeriodAnalyticsResponse, PeriodGranularity } from '../types';
+import {
+  FrequentForgotCardItem,
+  PeriodAnalyticsResponse,
+  PeriodGranularity,
+} from '../types';
 
 function getTodayISO(): string {
   const now = new Date();
@@ -35,10 +41,11 @@ export function AnalyticsBiPage() {
   const [referenceDate, setReferenceDate] = useState(getTodayISO());
   const [gradeClass, setGradeClass] = useState('');
   const [data, setData] = useState<PeriodAnalyticsResponse | null>(null);
+  const [frequentForgot, setFrequentForgot] = useState<FrequentForgotCardItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [biUrl, setBiUrl] = useState('');
   const [copied, setCopied] = useState(false);
-  const [busy, setBusy] = useState<'pdf' | 'xlsx' | 'pbids' | null>(null);
+  const [busy, setBusy] = useState<'pdf' | 'closing' | 'xlsx' | 'pbids' | null>(null);
 
   const daysForBi =
     granularity === 'annual' ? 365 : granularity === 'monthly' ? 35 : 30;
@@ -52,15 +59,26 @@ export function AnalyticsBiPage() {
       });
       if (gradeClass) params.set('grade_class', gradeClass);
 
-      const [periodData, biInfo] = await Promise.all([
+      const forgotParams = new URLSearchParams({
+        days: '30',
+        min_occurrences: '3',
+        reference_date: referenceDate,
+      });
+      if (gradeClass) forgotParams.set('grade_class', gradeClass);
+
+      const [periodData, biInfo, forgotList] = await Promise.all([
         apiRequest<PeriodAnalyticsResponse>(
           `/api/v1/analytics/period?${params.toString()}`
         ),
         apiRequest<{ powerbi_web_xlsx_url: string }>(
           `/api/v1/bi/connection-info?days=${daysForBi}`
         ),
+        apiRequest<FrequentForgotCardItem[]>(
+          `/api/v1/analytics/frequent-forgot-cards?${forgotParams.toString()}`
+        ).catch(() => [] as FrequentForgotCardItem[]),
       ]);
       setData(periodData);
+      setFrequentForgot(forgotList);
       const urlObj = new URL(biInfo.powerbi_web_xlsx_url);
       setBiUrl(`${window.location.origin}${urlObj.pathname}${urlObj.search}`);
     } finally {
@@ -85,6 +103,18 @@ export function AnalyticsBiPage() {
       await downloadAuthenticatedFile(
         `/api/v1/reports/period-dashboard?${params.toString()}`,
         `dashboard_${granularity}_ces_${referenceDate}.pdf`
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDownloadClosingByClassPdf = async () => {
+    setBusy('closing');
+    try {
+      await downloadAuthenticatedFile(
+        `/api/v1/reports/closing-pdf?target_date=${encodeURIComponent(referenceDate)}`,
+        `fechamento_diario_turmas_ces_${referenceDate}.pdf`
       );
     } finally {
       setBusy(null);
@@ -409,9 +439,113 @@ export function AnalyticsBiPage() {
       </div>
 
       {/* =================================================================== */}
+      {/* 2.5. ALUNOS QUE ESQUECERAM O CARTÃO 3x OU MAIS NOS ÚLTIMOS 30 DIAS  */}
+      {/* =================================================================== */}
+      <section className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
+        <div className="p-4 sm:px-6 sm:py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <div className="h-9 w-9 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-700 flex items-center justify-center shrink-0">
+              <AlertTriangle className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Acompanhamento de Esquecimento Recorrente de Cartão (3x ou mais em 30 dias)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Lista automática para orientação aos responsáveis (contabiliza registros sem cartão na Portaria e nas 14 Salas).
+              </p>
+            </div>
+          </div>
+          <span className="self-start sm:self-auto rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-bold text-amber-900">
+            {frequentForgot.length} aluno(s) em alerta
+          </span>
+        </div>
+
+        {frequentForgot.length === 0 ? (
+          <p className="py-10 px-4 text-center text-xs text-slate-400">
+            Nenhum aluno acumulou 3 ou mais esquecimentos de cartão nos últimos 30 dias até {formatDateOnlyBR(referenceDate)}.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {frequentForgot.map((st) => (
+              <div
+                key={st.student_id}
+                className="p-4 sm:px-6 sm:py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-slate-50/60"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-slate-900">
+                      {st.full_name}
+                    </span>
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">
+                      {st.grade_class}
+                    </span>
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold text-amber-900">
+                      {st.days_count} dias sem cartão
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Datas recentes:{' '}
+                    <span className="font-mono">
+                      {st.dates
+                        .slice(0, 5)
+                        .map((d) => formatDateOnlyBR(d))
+                        .join(', ')}
+                    </span>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {st.guardians.length > 0 ? (
+                    st.guardians.map((g, idx) => (
+                      <span
+                        key={idx}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50/70 border border-emerald-200 px-3 py-1.5 font-semibold text-emerald-900"
+                      >
+                        <Phone className="h-3.5 w-3.5 text-emerald-700" />
+                        <span>
+                          {g.name}: <strong className="font-mono">{g.phone}</strong>
+                        </span>
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-slate-400 italic">
+                      Sem telefone de responsável cadastrado
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* =================================================================== */}
       {/* 3. EXPORTAÇÃO EXECUTIVA DO PERÍODO & CONECTOR POWER BI              */}
       {/* =================================================================== */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 flex flex-col justify-between">
+          <div>
+            <div className="h-9 w-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+              <FileText className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-bold sm:font-semibold text-slate-900 mt-3.5 sm:mt-4">
+              Fechamento Diário por Turma (18h)
+            </h3>
+            <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+              PDF de fechamento de <strong>{formatDateOnlyBR(referenceDate)}</strong> com faltas, atrasos, sem cartão, saídas autorizadas e não registradas.
+            </p>
+          </div>
+          <button
+            onClick={handleDownloadClosingByClassPdf}
+            disabled={busy !== null}
+            className="mt-4 sm:mt-5 w-full min-h-[44px] sm:min-h-0 rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-amber-700 transition-colors disabled:opacity-50 touch-manipulation"
+          >
+            {busy === 'closing'
+              ? 'Gerando Fechamento...'
+              : `Baixar Fechamento (${formatDateOnlyBR(referenceDate)})`}
+          </button>
+        </div>
         <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 flex flex-col justify-between">
           <div>
             <div className="h-9 w-9 rounded-xl bg-ces-greenLight text-ces-green flex items-center justify-center">

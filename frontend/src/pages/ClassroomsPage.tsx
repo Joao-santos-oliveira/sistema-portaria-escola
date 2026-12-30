@@ -51,6 +51,7 @@ import {
   GradeHorariaItem,
   PresencaAulaItem,
   PresencaAulaStatus,
+  ProfessorDisciplinaItem,
   SalaItem,
   SigaSyncStatus,
   Student,
@@ -58,7 +59,7 @@ import {
   User,
 } from '../types';
 
-type DirecaoTabKey = 'turmas' | 'salas' | 'siga';
+type DirecaoTabKey = 'turmas' | 'professores' | 'salas' | 'siga';
 type ChamadaSubView = 'leituras' | 'nominal';
 type GradeViewMode = 'calendario' | 'blocos';
 
@@ -138,15 +139,36 @@ const SPECIAL_SHARED_ROOMS = [
 function matchesSpecialRoomFilter(
   filterCode: string,
   salaCodigo?: string | null,
-  salaNome?: string | null
+  salaNome?: string | null,
+  disciplina?: string | null,
+  localAula?: string | null
 ): boolean {
   if (!filterCode) return true;
   const spec = SPECIAL_SHARED_ROOMS.find((r) => r.codigo === filterCode);
   if (!spec) return true;
   const codeNorm = (salaCodigo || '').trim().toLowerCase();
   const nameNorm = (salaNome || '').trim().toLowerCase();
+  const discNorm = (disciplina || '').trim().toLowerCase();
+  const localNorm = (localAula || '').trim().toLowerCase();
   if (codeNorm === spec.codigo) return true;
-  return spec.keywords.some((kw) => codeNorm.includes(kw) || nameNorm.includes(kw));
+  return spec.keywords.some(
+    (kw) =>
+      codeNorm.includes(kw) ||
+      nameNorm.includes(kw) ||
+      discNorm.includes(kw) ||
+      localNorm.includes(kw)
+  );
+}
+
+function autoSpaceCodeForDiscipline(disciplina?: string | null): string {
+  const norm = (disciplina || '').trim().toLowerCase();
+  if (!norm) return '';
+  if (norm.includes('gomaker') || norm.includes('go maker')) return 'gomaker';
+  if (norm.includes('informática') || norm.includes('informatica')) return 'sala-informatica';
+  if (norm === 'arte' || norm === 'artes' || norm.startsWith('arte ') || norm.startsWith('artes ')) {
+    return 'sala-artes';
+  }
+  return '';
 }
 
 const STATUS_BADGE: Record<PresencaAulaStatus, { label: string; cls: string }> = {
@@ -305,6 +327,21 @@ export function ClassroomsPage({
   });
   const [overrideDisciplina, setOverrideDisciplina] = useState<string>('');
   const [allowOtherClasses, setAllowOtherClasses] = useState<boolean>(false);
+  const [repeatSlots, setRepeatSlots] = useState<string>(() => {
+    try {
+      return localStorage.getItem('ces_sarom_repeat_slots') || '0';
+    } catch {
+      return '0';
+    }
+  });
+  const [localAulaSpace, setLocalAulaSpace] = useState<string>('');
+  const [substituteTeacher, setSubstituteTeacher] = useState<string>('');
+  const [professoresList, setProfessoresList] = useState<ProfessorDisciplinaItem[]>([]);
+  const [savingProfKey, setSavingProfKey] = useState<string | null>(null);
+  const [profDrafts, setProfDrafts] = useState<Record<string, string>>({});
+  const [usbFocused, setUsbFocused] = useState<boolean>(true);
+  const [lastUsbActivityAt, setLastUsbActivityAt] = useState<number>(() => Date.now());
+  const [usbIdleMinutes, setUsbIdleMinutes] = useState<number>(0);
   const [chamadaSubView, setChamadaSubView] = useState<ChamadaSubView>('leituras');
   const [chamadaSpecialRoomFilter, setChamadaSpecialRoomFilter] = useState<string>('');
 
@@ -447,7 +484,7 @@ export function ClassroomsPage({
 
   const loadAll = useCallback(async () => {
     try {
-      const [sumData, salasData, presData, gradesData, logsData, studentsData] =
+      const [sumData, salasData, presData, gradesData, logsData, studentsData, profsData] =
         await Promise.all([
           apiRequest<ClassroomSummary>('/api/v1/salas/resumo'),
           apiRequest<SalaItem[]>('/api/v1/salas'),
@@ -457,6 +494,9 @@ export function ClassroomsPage({
             ? Promise.resolve([] as SyncSigaLogItem[])
             : apiRequest<SyncSigaLogItem[]>('/api/v1/siga/logs?limit=150'),
           apiRequest<Student[]>('/api/v1/students?is_active=true'),
+          apiRequest<ProfessorDisciplinaItem[]>('/api/v1/salas/professores').catch(
+            () => [] as ProfessorDisciplinaItem[]
+          ),
         ]);
 
       setSummary(sumData);
@@ -465,6 +505,7 @@ export function ClassroomsPage({
       setAllGrades(gradesData);
       setSigaLogs(logsData);
       setStudents(studentsData);
+      setProfessoresList(profsData);
       setIsOnline(true);
       if (salasData.length > 0 && !grSalaId) {
         setGrSalaId(String(salasData[0].id));
@@ -569,6 +610,42 @@ export function ClassroomsPage({
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [pendingCount]);
 
+  // Item 8: Guardião de Foco e Monitor de Atividade do Leitor USB HID em /salas
+  useEffect(() => {
+    if (mode !== 'chamada' || isCoarsePointer) return;
+
+    const keepUsbFocused = () => {
+      if (showManualModal || showGradeModal || showSalaModal || Boolean(undoTarget)) {
+        return;
+      }
+      const active = document.activeElement;
+      const isInteractive =
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.getAttribute('contenteditable') === 'true');
+      if (!isInteractive && usbInputRef.current) {
+        usbInputRef.current.focus({ preventScroll: true });
+      }
+      setUsbFocused(document.activeElement === usbInputRef.current);
+      setUsbIdleMinutes(
+        Math.floor((Date.now() - lastUsbActivityAt) / 60000)
+      );
+    };
+
+    const timer = setInterval(keepUsbFocused, 3500);
+    return () => clearInterval(timer);
+  }, [
+    mode,
+    isCoarsePointer,
+    showManualModal,
+    showGradeModal,
+    showSalaModal,
+    undoTarget,
+    lastUsbActivityAt,
+  ]);
+
   // Dados derivados exclusivos da Turma Ativa (para /salas)
   const turmaGradesToday = useMemo(
     () =>
@@ -596,7 +673,27 @@ export function ClassroomsPage({
   );
 
   const effectiveDisciplina =
-    overrideDisciplina.trim() || currentSlot?.disciplina || 'Sem aula na grade';
+    localAulaSpace === 'gomaker' && !overrideDisciplina.trim()
+      ? 'Atividade GoMaker'
+      : overrideDisciplina.trim() || currentSlot?.disciplina || 'Sem aula na grade';
+
+  const titularProfessorAtual = useMemo(() => {
+    const found = professoresList.find(
+      (p) =>
+        p.turma === activeTurma &&
+        p.disciplina.toLowerCase() === effectiveDisciplina.toLowerCase()
+    );
+    return found?.professor_nome || currentSlot?.professor_nome || null;
+  }, [professoresList, activeTurma, effectiveDisciplina, currentSlot]);
+
+  const handleChangeRepeatSlots = (val: string) => {
+    setRepeatSlots(val);
+    try {
+      localStorage.setItem('ces_sarom_repeat_slots', val);
+    } catch {
+      // ignore
+    }
+  };
 
   const turmaStudents = useMemo(
     () =>
@@ -609,16 +706,21 @@ export function ClassroomsPage({
   const turmaPresencas = useMemo(
     () =>
       presencas.filter((p) => {
+        const isGoMakerView = localAulaSpace === 'gomaker' || chamadaSpecialRoomFilter === 'gomaker';
         const belongsToTurma =
-          p.student_grade_class === activeTurma || p.turma_aula === activeTurma;
+          isGoMakerView
+            ? matchesSpecialRoomFilter('gomaker', p.sala_codigo, p.sala_nome, p.disciplina, p.local_aula)
+            : p.student_grade_class === activeTurma || p.turma_aula === activeTurma;
         if (!belongsToTurma) return false;
         return matchesSpecialRoomFilter(
           chamadaSpecialRoomFilter,
           p.sala_codigo,
-          p.sala_nome
+          p.sala_nome,
+          p.disciplina,
+          p.local_aula
         );
       }),
-    [presencas, activeTurma, chamadaSpecialRoomFilter]
+    [presencas, activeTurma, chamadaSpecialRoomFilter, localAulaSpace]
   );
 
   const turmaLatestValidPresenceByStudent = useMemo(() => {
@@ -671,12 +773,16 @@ export function ClassroomsPage({
 
     setScanningCard(true);
     setCardInput('');
+    setLastUsbActivityAt(Date.now());
+    setUsbIdleMinutes(0);
     const nowIso = new Date().toISOString();
     const schoolDate = summary?.school_date || nowIso.slice(0, 10);
     const salaTarget = activeSalaForTurma?.codigo || 'sala-01';
+    const effectiveLocal =
+      localAulaSpace || autoSpaceCodeForDiscipline(effectiveDisciplina) || undefined;
     const idemKey = buildClassroomIdempotencyKey({
       schoolDate,
-      turmaEfetiva: activeTurma,
+      turmaEfetiva: localAulaSpace === 'gomaker' ? 'gomaker' : activeTurma,
       disciplinaEfetiva: effectiveDisciplina,
       cardUid: rawUid,
     });
@@ -688,7 +794,10 @@ export function ClassroomsPage({
       is_offline_sync: false,
       active_turma: activeTurma,
       override_disciplina: overrideDisciplina.trim() || undefined,
-      allow_other_classes: allowOtherClasses,
+      allow_other_classes: allowOtherClasses || localAulaSpace === 'gomaker',
+      repeat_slots: Number(repeatSlots) || 0,
+      local_aula: effectiveLocal,
+      substitute_teacher: substituteTeacher.trim() || undefined,
     };
 
     const queueOffline = async () => {
@@ -755,7 +864,11 @@ export function ClassroomsPage({
         if (item?.attendance_status === 'CLASS_MISMATCH') {
           notify(item.detail || 'Aluno pertence a outra turma.');
         } else if (item?.student_name) {
-          notify(`Presença registrada: ${item.student_name}`);
+          const repExtra =
+            item.replicated_slots && item.replicated_slots > 0
+              ? ` (+${item.replicated_slots} horário(s) seguido(s))`
+              : '';
+          notify(`Presença registrada: ${item.student_name}${repExtra}`);
         } else {
           notify('Leitura processada.');
         }
@@ -974,6 +1087,10 @@ export function ClassroomsPage({
           active_turma: studentTurma,
           override_disciplina: overrideToSend,
           observacao: obsText,
+          repeat_slots: Number(repeatSlots) || 0,
+          local_aula:
+            localAulaSpace || autoSpaceCodeForDiscipline(chosenDisc || activeSlotForStudent?.disciplina) || null,
+          substitute_teacher: substituteTeacher.trim() || null,
         }),
       });
       const discLabel = chosenDisc || activeSlotForStudent?.disciplina || 'Aula';
@@ -1107,19 +1224,48 @@ export function ClassroomsPage({
     }
   };
 
+  const handleSaveProfessorTitular = async (
+    turma: string,
+    disciplina: string,
+    professorNome: string
+  ) => {
+    const key = `${turma}|${disciplina}`;
+    setSavingProfKey(key);
+    try {
+      await apiRequest('/api/v1/salas/professores', {
+        method: 'PUT',
+        body: JSON.stringify({
+          turma,
+          disciplina,
+          professor_nome: professorNome.trim() || null,
+          apply_to_grades: true,
+        }),
+      });
+      notify(`Professor titular de ${disciplina} (${turma}) atualizado.`);
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Erro ao salvar professor.');
+    } finally {
+      setSavingProfKey(null);
+    }
+  };
+
   // ============================================================================
   // CÁLCULO DA MATRIZ DO CALENDÁRIO SEMANAL (/salas/grade)
+  // Quando filtrado por Sala Especial (Informática, Artes, GoMaker), exibe
+  // TODAS as aulas daquela sala (incluindo disciplinas Informática e Artes de qualquer turma)!
   // ============================================================================
   const calendarData = useMemo(() => {
     const filtered = allGrades.filter((g) => {
-      if (g.turma !== gradeTurma) return false;
-      if (
-        gradeSalaFilter &&
-        !matchesSpecialRoomFilter(gradeSalaFilter, g.sala_codigo, g.sala_nome)
-      ) {
-        return false;
+      if (gradeSalaFilter) {
+        return matchesSpecialRoomFilter(
+          gradeSalaFilter,
+          g.sala_codigo,
+          g.sala_nome,
+          g.disciplina
+        );
       }
-      return true;
+      return g.turma === gradeTurma;
     });
 
     const slotMap = new Map<string, { inicio: string; fim: string }>();
@@ -1382,15 +1528,52 @@ export function ClassroomsPage({
               </div>
 
               <div className="lg:col-span-3 space-y-1.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  Leitor USB 125 kHz (passar cartão)
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Leitor USB 125 kHz (passar cartão)
+                  </label>
+                  {!isCoarsePointer && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => usbInputRef.current?.focus()}
+                      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
+                        !usbFocused
+                          ? 'bg-amber-100 text-amber-900'
+                          : usbIdleMinutes >= 35
+                          ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                          : 'bg-emerald-50 text-emerald-800'
+                      }`}
+                      title="O cursor volta automaticamente para este campo para o leitor USB funcionar"
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          !usbFocused || usbIdleMinutes >= 35
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
+                        }`}
+                      />
+                      <span>
+                        {!usbFocused
+                          ? 'Focar leitor'
+                          : usbIdleMinutes >= 35
+                          ? `Sem atividade (${usbIdleMinutes}m)`
+                          : 'Leitor pronto'}
+                      </span>
+                    </button>
+                  )}
+                </div>
                 <form onSubmit={handleCardScanSubmit} className="flex gap-2">
                   <input
                     ref={usbInputRef}
                     type="text"
                     value={cardInput}
-                    onChange={(e) => setCardInput(e.target.value)}
+                    onFocus={() => setUsbFocused(true)}
+                    onBlur={() => setUsbFocused(false)}
+                    onChange={(e) => {
+                      setCardInput(e.target.value);
+                      setLastUsbActivityAt(Date.now());
+                    }}
                     placeholder="Aproxime o cartão do leitor..."
                     autoFocus={!isCoarsePointer}
                     className="flex-1 min-h-[42px] sm:min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-base sm:text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/25 focus:border-emerald-700"
@@ -1421,21 +1604,89 @@ export function ClassroomsPage({
               </div>
             </div>
 
-            <div className="px-4 sm:px-5 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-t border-slate-100 pt-3">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 text-xs text-slate-600 w-full sm:w-auto">
-                <span className="font-semibold">Espaço Especial:</span>
-                <CustomSelect
-                  className="w-full sm:w-64"
-                  value={chamadaSpecialRoomFilter}
-                  onChange={setChamadaSpecialRoomFilter}
-                  options={specialRoomFilterOptions}
-                />
+            <div className="px-4 sm:px-5 pb-4 border-t border-slate-100 pt-3.5 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                {/* Item 6: Chamada repetida fixa */}
+                <div className="md:col-span-4 space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-600">
+                    Validade da leitura (aulas seguidas)
+                  </label>
+                  <CustomSelect
+                    value={repeatSlots}
+                    onChange={handleChangeRepeatSlots}
+                    options={[
+                      { value: '0', label: 'Apenas este horário' },
+                      { value: '1', label: ' Aula dupla (este + próximo horário)' },
+                      { value: '2', label: '3 horários seguidos' },
+                      { value: '-1', label: 'Todas as aulas restantes de hoje' },
+                    ]}
+                  />
+                </div>
+
+                {/* Item 9: Local da aula hoje (Informática, Artes, GoMaker) */}
+                <div className="md:col-span-4 space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-600">
+                    Local da aula hoje (sem destravar a sala)
+                  </label>
+                  <CustomSelect
+                    value={
+                      localAulaSpace || autoSpaceCodeForDiscipline(effectiveDisciplina)
+                    }
+                    onChange={setLocalAulaSpace}
+                    options={[
+                      { value: '', label: `Sala padrão (${activeTurma})` },
+                      {
+                        value: 'sala-informatica',
+                        label: 'Sala de Informática (obs. na aula)',
+                      },
+                      {
+                        value: 'sala-artes',
+                        label: 'Sala de Artes (obs. na aula)',
+                      },
+                      {
+                        value: 'gomaker',
+                        label: 'GoMaker (Reunião / Multiturmas)',
+                      },
+                    ]}
+                  />
+                </div>
+
+                {/* Item 11: Professor substituto (gera observação com o titular) */}
+                <div className="md:col-span-4 space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-600 truncate">
+                    Professor(a) substituto(a){' '}
+                    {titularProfessorAtual && (
+                      <span className="font-normal text-slate-400">
+                        (Titular: {titularProfessorAtual})
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    type="text"
+                    value={substituteTeacher}
+                    onChange={(e) => setSubstituteTeacher(e.target.value)}
+                    placeholder="Opcional: nome do(a) substituto(a)..."
+                    className="w-full min-h-[42px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
               </div>
-              {pendingCount > 0 && (
-                <span className="text-xs font-semibold text-amber-800">
-                  {pendingCount} leitura(s) aguardando envio neste computador
-                </span>
-              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 pt-1">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
+                  <span className="font-semibold">Filtrar lista abaixo:</span>
+                  <CustomSelect
+                    className="w-full sm:w-64"
+                    value={chamadaSpecialRoomFilter}
+                    onChange={setChamadaSpecialRoomFilter}
+                    options={specialRoomFilterOptions}
+                  />
+                </div>
+                {pendingCount > 0 && (
+                  <span className="text-xs font-semibold text-amber-800">
+                    {pendingCount} leitura(s) aguardando envio neste computador
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -2009,10 +2260,13 @@ export function ClassroomsPage({
               <div className="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-1 md:grid-cols-12 gap-3.5 sm:gap-4 items-end shadow-2xs">
                 <div className="md:col-span-5 space-y-1">
                   <label className="block text-xs font-semibold text-slate-700">
-                    Turma em exibição no calendário
+                    {gradeSalaFilter
+                      ? 'Exibindo todas as turmas na sala especial selecionada'
+                      : 'Turma em exibição no calendário'}
                   </label>
                   <CustomSelect
                     value={gradeTurma}
+                    disabled={Boolean(gradeSalaFilter)}
                     onChange={(val) => {
                       setGradeTurma(val);
                     }}
@@ -2025,7 +2279,7 @@ export function ClassroomsPage({
                 <div className="md:col-span-4 space-y-1">
                   <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
                     <MapPin className="h-3.5 w-3.5 text-[#14532D]" />
-                    Filtrar por Sala Especial (opcional)
+                    Filtrar por Sala Especial (Info / Artes / GoMaker)
                   </label>
                   <CustomSelect
                     value={gradeSalaFilter}
@@ -2037,7 +2291,13 @@ export function ClassroomsPage({
                 <div className="md:col-span-3 flex items-center justify-between md:justify-end gap-3 pb-0.5 text-xs text-slate-500">
                   <span>
                     <strong className="text-slate-900">{calendarData.totalClasses}</strong>{' '}
-                    aulas/semana em <strong>{gradeTurma}</strong>
+                    aulas/semana{' '}
+                    <strong>
+                      {gradeSalaFilter
+                        ? SPECIAL_SHARED_ROOMS.find((r) => r.codigo === gradeSalaFilter)
+                            ?.filterLabel || ''
+                        : `em ${gradeTurma}`}
+                    </strong>
                   </span>
                 </div>
               </div>
@@ -2683,16 +2943,14 @@ export function ClassroomsPage({
 
               <button
                 type="button"
-                disabled={downloadingReport === 'pdf'}
+                disabled={downloadingReport === 'closing-pdf'}
                 onClick={() =>
                   handleDownloadServerReport(
-                    'pdf',
-                    `/api/v1/reports/eod-dashboard?format=pdf${
-                      summary?.school_date
-                        ? `&target_date=${summary.school_date}`
-                        : ''
+                    'closing-pdf',
+                    `/api/v1/reports/closing-pdf${
+                      direcaoDate ? `?target_date=${direcaoDate}` : ''
                     }`,
-                    'fechamento_diario_sarom.pdf'
+                    `fechamento_diario_turmas_ces_${direcaoDate || 'hoje'}.pdf`
                   )
                 }
                 className="group flex items-center justify-between gap-3 rounded-xl border border-slate-300/90 bg-white hover:border-[#14532D] active:bg-emerald-50/40 px-4 py-3.5 text-left shadow-2xs transition-all disabled:opacity-50 touch-manipulation"
@@ -2701,10 +2959,10 @@ export function ClassroomsPage({
                   <FileText className="h-5 w-5 text-amber-700 shrink-0" />
                   <div className="min-w-0">
                     <span className="block text-xs font-bold text-slate-900 truncate">
-                      Fechamento do Dia
+                      Fechamento por Turma (18h)
                     </span>
                     <span className="block text-[11px] text-slate-500 truncate mt-0.5">
-                      Relatório executivo (.pdf)
+                      Faltas, atrasos e saídas (.pdf)
                     </span>
                   </div>
                 </div>
@@ -2744,6 +3002,51 @@ export function ClassroomsPage({
           </div>
 
           <StatusLegendBox variant="salas" showSiga />
+
+          {/* Item 5: Alerta de Aulas já Encerradas Sem Nenhuma Chamada Registrada */}
+          {summary &&
+            (summary.classes_without_attendance?.length ?? 0) > 0 && (
+              <div className="rounded-2xl bg-rose-50/90 border border-rose-200 p-4 sm:p-5 text-xs space-y-3">
+                <div className="flex items-start sm:items-center gap-2 font-bold text-rose-950">
+                  <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5 sm:mt-0" />
+                  <span>
+                    Atenção Direção: {summary.classes_without_attendance!.length}{' '}
+                    aula(s) já encerrada(s) hoje sem nenhuma leitura de chamada registrada:
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {summary.classes_without_attendance!.map((cl) => (
+                    <div
+                      key={cl.grade_horaria_id}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-white border border-rose-200 px-3 py-2 text-slate-800 shadow-2xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900 truncate">
+                          {cl.turma} • {cl.disciplina}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {cl.hora_inicio}–{cl.hora_fim}
+                          {cl.professor_nome ? ` • ${cl.professor_nome}` : ''}
+                          {cl.students_at_gate > 0
+                            ? ` • ${cl.students_at_gate} na escola`
+                            : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSelectActiveTurma(cl.turma);
+                          navigate('/salas');
+                        }}
+                        className="shrink-0 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2.5 py-1 text-[11px] font-bold text-rose-800 transition-colors"
+                      >
+                        Abrir turma
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
           {/* Alerta Geral de Evasão Interna */}
           {summary && summary.missing_in_classroom_alerts.length > 0 && (
@@ -2790,13 +3093,13 @@ export function ClassroomsPage({
             </div>
           )}
 
-          {/* Painel Gerencial com 3 Sub-visões da Direção */}
+          {/* Painel Gerencial com 4 Sub-visões da Direção */}
           <section className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
             <div className="p-3.5 sm:px-5 sm:py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="grid grid-cols-3 sm:inline-flex rounded-xl bg-slate-100 p-1 gap-1 w-full sm:w-auto">
+              <div className="grid grid-cols-2 sm:inline-flex rounded-xl bg-slate-100 p-1 gap-1 w-full sm:w-auto">
                 <button
                   onClick={() => setDirecaoTab('turmas')}
-                  className={`rounded-lg px-2 sm:px-4 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
+                  className={`rounded-lg px-2 sm:px-3.5 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
                     direcaoTab === 'turmas'
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -2805,8 +3108,18 @@ export function ClassroomsPage({
                   Turmas ({ALL_STANDARD_CLASSES.length})
                 </button>
                 <button
+                  onClick={() => setDirecaoTab('professores')}
+                  className={`rounded-lg px-2 sm:px-3.5 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
+                    direcaoTab === 'professores'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Professores ({professoresList.length})
+                </button>
+                <button
                   onClick={() => setDirecaoTab('salas')}
-                  className={`rounded-lg px-2 sm:px-4 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
+                  className={`rounded-lg px-2 sm:px-3.5 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
                     direcaoTab === 'salas'
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -2816,7 +3129,7 @@ export function ClassroomsPage({
                 </button>
                 <button
                   onClick={() => setDirecaoTab('siga')}
-                  className={`rounded-lg px-2 sm:px-4 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
+                  className={`rounded-lg px-2 sm:px-3.5 py-2 sm:py-1.5 text-xs font-bold transition-all text-center truncate ${
                     direcaoTab === 'siga'
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -3013,6 +3326,90 @@ export function ClassroomsPage({
                   </table>
                 </div>
               </>
+            )}
+
+            {/* ABA DIREÇÃO 1.5: PROFESSORES TITULARES POR TURMA E DISCIPLINA (Item 11) */}
+            {direcaoTab === 'professores' && (
+              <div className="p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-4 py-3">
+                  <span>
+                    Associe ou altere o(a) <strong>professor(a) titular</strong> de cada disciplina por turma. Quando houver substituição na sala, o sistema registrará automaticamente na observação quem era o titular ausente e quem assumiu a aula.
+                  </span>
+                </div>
+
+                {(() => {
+                  const filteredProfs = direcaoTurma
+                    ? professoresList.filter((p) => p.turma === direcaoTurma)
+                    : professoresList;
+
+                  if (filteredProfs.length === 0) {
+                    return (
+                      <p className="py-10 text-center text-sm text-slate-400">
+                        Nenhuma disciplina cadastrada na grade para o filtro atual.
+                      </p>
+                    );
+                  }
+
+                  return (
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                      {filteredProfs.map((item) => {
+                        const pKey = `${item.turma}|${item.disciplina}`;
+                        const draftVal =
+                          profDrafts[pKey] !== undefined
+                            ? profDrafts[pKey]
+                            : item.professor_nome || '';
+                        return (
+                          <div
+                            key={pKey}
+                            className="p-3.5 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white hover:bg-slate-50/70"
+                          >
+                            <div className="min-w-0">
+                              <span className="inline-block rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-900 mr-2">
+                                {item.turma}
+                              </span>
+                              <strong className="text-sm font-bold text-slate-900">
+                                {item.disciplina}
+                              </strong>
+                              <span className="text-xs text-slate-400 ml-2">
+                                ({item.aulas_semana} aula(s)/sem)
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-2 w-full sm:w-96">
+                              <input
+                                type="text"
+                                value={draftVal}
+                                onChange={(e) =>
+                                  setProfDrafts((prev) => ({
+                                    ...prev,
+                                    [pKey]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Nome do(a) professor(a) titular..."
+                                className="flex-1 min-h-[40px] sm:min-h-[34px] rounded-xl border border-slate-200 px-3 py-1.5 text-base sm:text-xs text-slate-800 focus:outline-none focus:border-emerald-600"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingProfKey === pKey}
+                                onClick={() =>
+                                  handleSaveProfessorTitular(
+                                    item.turma,
+                                    item.disciplina,
+                                    draftVal
+                                  )
+                                }
+                                className="min-h-[40px] sm:min-h-[34px] rounded-xl bg-emerald-700 hover:bg-emerald-800 px-3.5 py-1.5 text-xs font-bold text-white shrink-0 disabled:opacity-50 touch-manipulation"
+                              >
+                                {savingProfKey === pKey ? 'Salvando...' : 'Salvar'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
             )}
 
             {/* ABA DIREÇÃO 2: MAPA DAS 14 SALAS USB */}
@@ -3277,7 +3674,31 @@ export function ClassroomsPage({
                   </label>
                   <CustomSelect
                     value={grDisc}
-                    onChange={setGrDisc}
+                    onChange={(val) => {
+                      setGrDisc(val);
+                      const autoSp = autoSpaceCodeForDiscipline(val);
+                      if (autoSp) {
+                        const existingSp = salas.find((s) =>
+                          matchesSpecialRoomFilter(autoSp, s.codigo, s.nome)
+                        );
+                        setGrSalaId(
+                          existingSp ? String(existingSp.id) : `special:${autoSp}`
+                        );
+                      } else {
+                        const foundRegular = salas.find(
+                          (s) => s.turma_padrao === grTurma
+                        );
+                        if (foundRegular) setGrSalaId(String(foundRegular.id));
+                      }
+                      const assocProf = professoresList.find(
+                        (p) =>
+                          p.turma === grTurma &&
+                          p.disciplina.toLowerCase() === val.toLowerCase()
+                      );
+                      if (assocProf?.professor_nome) {
+                        setGrProf(assocProf.professor_nome);
+                      }
+                    }}
                     searchable
                     options={allDisciplineOptions}
                   />

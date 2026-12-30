@@ -11,6 +11,8 @@ import {
   Plus,
   X,
   MessageSquare,
+  CheckCircle2,
+  UserCheck,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -38,7 +40,24 @@ export function DashboardPage() {
   const [syncing, setSyncing] = useState(false);
   const [actingId, setActingId] = useState<number | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [closingDay, setClosingDay] = useState(false);
   const [obsTarget, setObsTarget] = useState<AccessEventItem | null>(null);
+
+  // Modal de dupla verificação para Desfazer na Portaria
+  const [undoGateTarget, setUndoGateTarget] = useState<AccessEventItem | null>(null);
+
+  // Modal de Saída Antecipada Autorizada (Item 4: "Autorizado por")
+  const [earlyExitTarget, setEarlyExitTarget] = useState<{
+    mode: 'event' | 'student';
+    event?: AccessEventItem;
+    studentId?: number;
+    studentName: string;
+    gradeClass?: string | null;
+  } | null>(null);
+  const [authorizedByInput, setAuthorizedByInput] = useState('');
+  const [earlyExitReason, setEarlyExitReason] = useState(
+    'Saída antecipada autorizada (responsável / consulta médica)'
+  );
 
   // Spotlight clean search: "Registrar aluno sem cartão"
   const [query, setQuery] = useState('');
@@ -164,43 +183,137 @@ export function DashboardPage() {
   };
 
   const handleToggleIgnore = async (ev: AccessEventItem) => {
+    // Restaurar leitura já ignorada pode ser direto; Desfazer exige confirmação em popup
+    if (!ev.is_ignored) {
+      setUndoGateTarget(ev);
+      return;
+    }
     setActingId(ev.id);
     try {
-      const nextIgnored = !ev.is_ignored;
       await apiRequest(`/api/v1/events/${ev.id}/operator-action`, {
         method: 'PATCH',
         body: JSON.stringify({
-          is_ignored: nextIgnored,
-          observation: nextIgnored
-            ? 'Leitura desfeita (passagem por engano)'
-            : 'Leitura restaurada',
+          is_ignored: false,
+          observation: 'Leitura restaurada',
         }),
       });
-      showMessage(
-        nextIgnored
-          ? 'Leitura desfeita e dia do aluno recalculado.'
-          : 'Leitura restaurada.'
-      );
+      showMessage('Leitura restaurada.');
       await loadDashboard();
     } finally {
       setActingId(null);
     }
   };
 
-  const handleConfirmEarlyExit = async (ev: AccessEventItem) => {
-    setActingId(ev.id);
+  const handleConfirmUndoGateEvent = async () => {
+    if (!undoGateTarget) return;
+    setActingId(undoGateTarget.id);
     try {
-      await apiRequest(`/api/v1/events/${ev.id}/operator-action`, {
+      await apiRequest(`/api/v1/events/${undoGateTarget.id}/operator-action`, {
         method: 'PATCH',
         body: JSON.stringify({
-          forced_direction: 'EXIT',
-          observation: 'Saída antecipada confirmada pela portaria',
+          is_ignored: true,
+          observation: 'Leitura desfeita pela portaria (passagem por engano)',
         }),
       });
-      showMessage('Saída confirmada.');
+      setUndoGateTarget(null);
+      showMessage('Leitura desfeita e dia do aluno recalculado.');
       await loadDashboard();
     } finally {
       setActingId(null);
+    }
+  };
+
+  const openAuthorizedExitModalForEvent = (ev: AccessEventItem) => {
+    setAuthorizedByInput('');
+    setEarlyExitReason('Saída antecipada autorizada');
+    setEarlyExitTarget({
+      mode: 'event',
+      event: ev,
+      studentName: ev.student_name || ev.card_uid,
+      gradeClass: ev.grade_class,
+    });
+  };
+
+  const openAuthorizedExitModalForStudent = (
+    studentId: number,
+    studentName: string,
+    gradeClass: string
+  ) => {
+    setAuthorizedByInput('');
+    setEarlyExitReason('Saída antecipada autorizada na portaria');
+    setEarlyExitTarget({
+      mode: 'student',
+      studentId,
+      studentName,
+      gradeClass,
+    });
+  };
+
+  const handleSubmitAuthorizedExit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!earlyExitTarget || !authorizedByInput.trim()) return;
+    const authBy = authorizedByInput.trim();
+
+    if (earlyExitTarget.mode === 'event' && earlyExitTarget.event) {
+      setActingId(earlyExitTarget.event.id);
+      try {
+        await apiRequest(
+          `/api/v1/events/${earlyExitTarget.event.id}/operator-action`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              forced_direction: 'EXIT',
+              authorized_by: authBy,
+              observation: earlyExitReason.trim() || 'Saída antecipada autorizada',
+            }),
+          }
+        );
+        setEarlyExitTarget(null);
+        showMessage(`Saída liberada (autorizada por ${authBy}).`);
+        await loadDashboard();
+      } finally {
+        setActingId(null);
+      }
+    } else if (earlyExitTarget.mode === 'student' && earlyExitTarget.studentId) {
+      setSubmittingId(earlyExitTarget.studentId);
+      try {
+        await apiRequest('/api/v1/events/manual', {
+          method: 'POST',
+          body: JSON.stringify({
+            student_id: earlyExitTarget.studentId,
+            forced_direction: 'EXIT',
+            authorized_by: authBy,
+            reason: earlyExitReason.trim() || 'Saída antecipada autorizada',
+          }),
+        });
+        setEarlyExitTarget(null);
+        showMessage(
+          `Saída registrada para ${earlyExitTarget.studentName} (autorizada por ${authBy}).`
+        );
+        await loadDashboard();
+      } finally {
+        setSubmittingId(null);
+      }
+    }
+  };
+
+  const handleCloseOpenEntriesNow = async () => {
+    setClosingDay(true);
+    try {
+      const res = await apiRequest<{ closed_count: number }>(
+        '/api/v1/portaria/close-day',
+        { method: 'POST' }
+      );
+      showMessage(
+        res.closed_count > 0
+          ? `Fechamento concluído: ${res.closed_count} aluno(s) marcados com saída não registrada.`
+          : 'Nenhum aluno com saída em aberto no momento.'
+      );
+      await loadDashboard();
+    } catch (err) {
+      showMessage(err instanceof Error ? err.message : 'Erro ao fechar saídas.');
+    } finally {
+      setClosingDay(false);
     }
   };
 
@@ -312,18 +425,34 @@ export function DashboardPage() {
           </h1>
         </div>
 
-        <button
-          onClick={handleDownloadPdf}
-          disabled={downloadingPdf}
-          className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-2 rounded-xl bg-ces-green px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-ces-greenDark active:scale-[0.99] transition-all touch-manipulation"
-        >
-          <Download className="h-4 w-4 shrink-0" />
-          <span>
-            {downloadingPdf
-              ? 'Gerando PDF...'
-              : 'Baixar Dashboard do Dia (PDF)'}
-          </span>
-        </button>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          {(data?.currently_inside_count ?? 0) > 0 && (
+            <button
+              onClick={handleCloseOpenEntriesNow}
+              disabled={closingDay}
+              title="Encerra manualmente o dia marcando 'Saída não registrada' para quem esqueceu de passar o cartão (também ocorre sozinho às 19h)"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-all touch-manipulation"
+            >
+              <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
+              <span>
+                {closingDay ? 'Encerrando...' : 'Encerrar Saídas Pendentes'}
+              </span>
+            </button>
+          )}
+
+          <button
+            onClick={handleDownloadPdf}
+            disabled={downloadingPdf}
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-2 rounded-xl bg-ces-green px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-ces-greenDark active:scale-[0.99] transition-all touch-manipulation"
+          >
+            <Download className="h-4 w-4 shrink-0" />
+            <span>
+              {downloadingPdf
+                ? 'Gerando PDF...'
+                : 'Baixar Dashboard do Dia (PDF)'}
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* =================================================================== */}
@@ -637,10 +766,10 @@ export function DashboardPage() {
                         {ev.event_type === 'BLOCKED_EARLY_EXIT' && !ev.is_ignored && (
                           <button
                             disabled={actingId === ev.id}
-                            onClick={() => handleConfirmEarlyExit(ev)}
+                            onClick={() => openAuthorizedExitModalForEvent(ev)}
                             className="min-h-[36px] rounded-xl bg-sky-50 border border-sky-200 px-3 py-1.5 text-xs font-bold text-sky-800 active:bg-sky-100 touch-manipulation"
                           >
-                            Liberar saída
+                            Autorizar saída
                           </button>
                         )}
 
@@ -733,10 +862,10 @@ export function DashboardPage() {
                                 !ev.is_ignored && (
                                   <button
                                     disabled={actingId === ev.id}
-                                    onClick={() => handleConfirmEarlyExit(ev)}
+                                    onClick={() => openAuthorizedExitModalForEvent(ev)}
                                     className="text-xs font-medium text-sky-700 hover:underline"
                                   >
-                                    Liberar saída
+                                    Autorizar saída
                                   </button>
                                 )}
 
@@ -808,14 +937,21 @@ export function DashboardPage() {
                       {formatTimeBR(st.entered_at).slice(0, 5)}
                     </p>
                   </div>
-                  <button
-                    onClick={() =>
-                      handleManualPass(st.student_id, st.full_name, 'EXIT')
-                    }
-                    className="min-h-[38px] sm:min-h-0 shrink-0 rounded-xl sm:rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-slate-300 hover:text-slate-900 active:bg-slate-100 transition-colors touch-manipulation"
-                  >
-                    Registrar saída
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() =>
+                        openAuthorizedExitModalForStudent(
+                          st.student_id,
+                          st.full_name,
+                          st.grade_class
+                        )
+                      }
+                      className="min-h-[38px] sm:min-h-0 inline-flex items-center gap-1.5 rounded-xl sm:rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100 transition-colors touch-manipulation"
+                    >
+                      <UserCheck className="h-3.5 w-3.5" />
+                      <span>Saída autorizada</span>
+                    </button>
+                  </div>
                 </div>
               ))
             )}
@@ -950,6 +1086,143 @@ export function DashboardPage() {
         onClose={() => setObsTarget(null)}
         onSave={handleSaveObservation}
       />
+
+      {/* Modal de Dupla Confirmação para Desfazer na Portaria */}
+      {undoGateTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-md w-full p-5 sm:p-6 pb-safe shadow-2xl border border-slate-200">
+            <div className="w-10 h-1 rounded-full bg-slate-200 mx-auto mb-3 sm:hidden" />
+            <div className="flex items-start gap-3.5">
+              <div className="h-10 w-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
+                <Undo2 className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-slate-900">
+                  Tem certeza que deseja desfazer esta passagem?
+                </h3>
+                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                  A leitura será marcada como ignorada por engano e o estado de presença/saída do aluno hoje será recalculado automaticamente.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUndoGateTarget(null)}
+                disabled={actingId === undoGateTarget.id}
+                className="p-1.5 -mr-1 rounded-xl text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-xl bg-slate-50 border border-slate-200/90 p-3.5 space-y-1 text-xs">
+              <p className="font-bold text-slate-900 text-sm">
+                {undoGateTarget.student_name || 'Cartão não vinculado'}
+              </p>
+              <p className="text-slate-600">
+                {undoGateTarget.grade_class || undoGateTarget.card_uid} • Horário:{' '}
+                <span className="font-mono">
+                  {formatTimeBR(undoGateTarget.occurred_at)}
+                </span>
+              </p>
+            </div>
+
+            <div className="mt-5 grid grid-cols-2 sm:flex sm:justify-end gap-2.5 pb-2 sm:pb-0">
+              <button
+                type="button"
+                onClick={() => setUndoGateTarget(null)}
+                disabled={actingId === undoGateTarget.id}
+                className="min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmUndoGateEvent}
+                disabled={actingId === undoGateTarget.id}
+                className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span>
+                  {actingId === undoGateTarget.id
+                    ? 'Desfazendo...'
+                    : 'Sim, desfazer passagem'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Saída Antecipada Autorizada (Item 4) */}
+      {earlyExitTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-md w-full p-5 sm:p-6 pb-safe shadow-2xl border border-slate-200">
+            <div className="w-10 h-1 rounded-full bg-slate-200 mx-auto mb-3 sm:hidden" />
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Saída Antecipada / Autorizada
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEarlyExitTarget(null)}
+                className="p-2 -mr-1 rounded-xl text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Aluno(a): <strong>{earlyExitTarget.studentName}</strong>
+              {earlyExitTarget.gradeClass ? ` (${earlyExitTarget.gradeClass})` : ''}
+            </p>
+
+            <form onSubmit={handleSubmitAuthorizedExit} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Autorizado por (obrigatório)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={authorizedByInput}
+                  onChange={(e) => setAuthorizedByInput(e.target.value)}
+                  placeholder="Ex.: Mãe Maria, Pai João, Coord. Ana..."
+                  className="w-full min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 px-3.5 py-2.5 sm:py-2 text-base sm:text-xs focus:border-slate-400 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Motivo / Observação
+                </label>
+                <input
+                  type="text"
+                  value={earlyExitReason}
+                  onChange={(e) => setEarlyExitReason(e.target.value)}
+                  placeholder="Ex.: Consulta médica, responsável retirou..."
+                  className="w-full min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 px-3.5 py-2.5 sm:py-2 text-base sm:text-xs focus:border-slate-400 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2 pt-2 pb-2 sm:pb-0">
+                <button
+                  type="button"
+                  onClick={() => setEarlyExitTarget(null)}
+                  className="min-h-[44px] sm:min-h-0 rounded-xl border border-slate-200 sm:border-0 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={!authorizedByInput.trim()}
+                  className="min-h-[44px] sm:min-h-0 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700 disabled:opacity-40"
+                >
+                  Confirmar Saída
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

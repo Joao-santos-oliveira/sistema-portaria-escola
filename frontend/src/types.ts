@@ -98,6 +98,8 @@ export interface AccessEventItem {
   is_offline_sync: boolean;
   recalculated: boolean;
   rapid_turnaround: boolean;
+  auto_closed?: boolean;
+  authorized_by?: string | null;
 }
 
 export interface PresentStudentItem {
@@ -335,6 +337,9 @@ export interface PresencaAulaItem {
   origem: 'USB_HID_SALA' | 'OFFLINE_SYNC' | 'MANUAL_COORDENACAO';
   siga_sync_status: SigaSyncStatus;
   observacao: string | null;
+  local_aula?: string | null;
+  professor_substituto?: string | null;
+  professor_titular?: string | null;
 }
 
 export interface ClassroomLiveAlertStudent {
@@ -343,6 +348,35 @@ export interface ClassroomLiveAlertStudent {
   enrollment_code: string;
   grade_class: string;
   gate_entered_at: string;
+}
+
+export interface ClassWithoutAttendanceAlert {
+  grade_horaria_id: number;
+  turma: string;
+  disciplina: string;
+  professor_nome: string | null;
+  sala_nome: string | null;
+  hora_inicio: string;
+  hora_fim: string;
+  minutes_overdue: number;
+  students_at_gate: number;
+}
+
+export interface ProfessorDisciplinaItem {
+  turma: string;
+  disciplina: string;
+  professor_nome: string | null;
+  aulas_semana: number;
+}
+
+export interface FrequentForgotCardItem {
+  student_id: number;
+  full_name: string;
+  enrollment_code: string;
+  grade_class: string;
+  days_count: number;
+  dates: string[];
+  guardians: { name: string; relationship: string; phone: string }[];
 }
 
 export interface ClassroomSummary {
@@ -356,6 +390,7 @@ export interface ClassroomSummary {
   siga_sincronizados: number;
   siga_falhas: number;
   missing_in_classroom_alerts: ClassroomLiveAlertStudent[];
+  classes_without_attendance?: ClassWithoutAttendanceAlert[];
 }
 
 export interface SyncSigaLogItem {

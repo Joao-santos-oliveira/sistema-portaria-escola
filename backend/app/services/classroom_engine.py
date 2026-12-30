@@ -2,6 +2,8 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 import hashlib
 import logging
+import re
+import unicodedata
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +19,7 @@ from app.models import (
     PresencaAula,
     PresencaAulaOrigem,
     PresencaAulaStatus,
+    ProfessorDisciplina,
     Sala,
     SigaSyncStatus,
     Student,
@@ -25,6 +28,7 @@ from app.models import (
 )
 from app.schemas import (
     ClassroomLiveAlertStudent,
+    ClassWithoutAttendanceAlert,
     SalaReadingInput,
     SalaReadingResponse,
     SalaReadingResultItem,
@@ -76,6 +80,174 @@ def build_siga_idempotency_key(
         disc_slug = hashlib.sha256(effective_disciplina.strip().lower().encode("utf-8")).hexdigest()[:8]
         return f"{base}:d:{disc_slug}"
     return base
+
+
+# Espaços compartilhados da escola (não são salas de turma)
+SPECIAL_SPACES: dict[str, str] = {
+    "gomaker": "GoMaker (Reuniões e Atividades Extraclasse)",
+    "sala-informatica": "Sala de Informática",
+    "sala-artes": "Sala de Artes",
+}
+_SPACE_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "gomaker": ("gomaker", "go maker"),
+    "sala-informatica": ("informatica",),
+    "sala-artes": ("artes",),
+}
+
+
+def _fold(text: str | None) -> str:
+    raw = unicodedata.normalize("NFKD", (text or "").strip().lower())
+    return "".join(ch for ch in raw if not unicodedata.combining(ch))
+
+
+def normalize_local_code(raw: str | None) -> str | None:
+    """Converte o texto do seletor 'Local da aula' em um código de espaço especial."""
+    folded = _fold(raw)
+    if not folded or folded in ("turma", "sala-turma", "padrao", "default"):
+        return None
+    for code, kws in _SPACE_KEYWORDS.items():
+        if folded == code or any(kw in folded for kw in kws):
+            return code
+    return None
+
+
+def space_for_discipline(disciplina: str | None) -> str | None:
+    """Informática/Artes/GoMaker vão automaticamente para o espaço respectivo."""
+    folded = _fold(disciplina)
+    if not folded:
+        return None
+    if "gomaker" in folded or "go maker" in folded:
+        return "gomaker"
+    if "inform" in folded:
+        return "sala-informatica"
+    if re.search(r"\barte", folded):
+        return "sala-artes"
+    return None
+
+
+async def get_or_create_special_sala(
+    db: AsyncSession, salas_by_code: dict[str, Sala], code: str
+) -> Sala:
+    existing = salas_by_code.get(code)
+    if existing is not None:
+        return existing
+    for sala in salas_by_code.values():
+        if any(kw in _fold(sala.nome) or kw in _fold(sala.codigo) for kw in _SPACE_KEYWORDS[code]):
+            salas_by_code[code] = sala
+            return sala
+    sala = Sala(codigo=code, nome=SPECIAL_SPACES[code], turma_padrao=None, is_active=True)
+    db.add(sala)
+    await db.flush()
+    salas_by_code[code] = sala
+    return sala
+
+
+async def resolve_titular_professor(
+    db: AsyncSession, turma: str | None, disciplina: str | None, grade: GradeHoraria | None
+) -> str | None:
+    if turma and disciplina:
+        assoc = (
+            await db.execute(
+                select(ProfessorDisciplina.professor_nome).where(
+                    ProfessorDisciplina.turma == turma,
+                    ProfessorDisciplina.disciplina == disciplina,
+                )
+            )
+        ).scalar_one_or_none()
+        if assoc:
+            return assoc
+    return grade.professor_nome if grade is not None else None
+
+
+async def replicate_presence_to_following_slots(
+    db: AsyncSession,
+    *,
+    base: PresencaAula,
+    base_grade: GradeHoraria,
+    student: Student,
+    repeat_slots: int,
+    effective_turma: str | None,
+) -> tuple[int, list[int]]:
+    """
+    Chamada repetida: replica a presença nas próximas N aulas da mesma turma no dia
+    (`repeat_slots=-1` => todas as aulas restantes). Cada aula usa a disciplina da sua
+    própria grade e entra na fila do SIGA com chave idempotente própria.
+    """
+    if repeat_slots == 0:
+        return 0, []
+    stmt = (
+        select(GradeHoraria)
+        .where(
+            GradeHoraria.turma == base_grade.turma,
+            GradeHoraria.dia_semana == base_grade.dia_semana,
+            GradeHoraria.is_active.is_(True),
+            GradeHoraria.hora_inicio >= base_grade.hora_fim,
+        )
+        .order_by(GradeHoraria.hora_inicio.asc(), GradeHoraria.id.asc())
+    )
+    following = list((await db.execute(stmt)).scalars().all())
+    if repeat_slots > 0:
+        following = following[:repeat_slots]
+
+    created = 0
+    log_ids: list[int] = []
+    base_label = base.disciplina_efetiva or base_grade.disciplina
+    base_hour = base_grade.hora_inicio.strftime("%H:%M")
+    for gr in following:
+        already = (
+            await db.execute(
+                select(PresencaAula.id).where(
+                    PresencaAula.student_id == student.id,
+                    PresencaAula.school_date == base.school_date,
+                    PresencaAula.grade_horaria_id == gr.id,
+                    PresencaAula.status.in_(
+                        [PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE]
+                    ),
+                ).limit(1)
+            )
+        ).scalar_one_or_none()
+        if already is not None:
+            continue
+        rep = PresencaAula(
+            sala_id=gr.sala_id,
+            grade_horaria_id=gr.id,
+            student_id=student.id,
+            device_id=base.device_id,
+            external_event_id=f"{base.external_event_id}#r{gr.id}"[:160],
+            school_date=base.school_date,
+            raw_card_uid=base.raw_card_uid,
+            card_uid=base.card_uid,
+            occurred_at=base.occurred_at,
+            ingested_at=base.ingested_at,
+            status=PresencaAulaStatus.PRESENT,
+            origem=base.origem,
+            siga_sync_status=SigaSyncStatus.PENDING,
+            disciplina_efetiva=gr.disciplina,
+            turma_efetiva=effective_turma or gr.turma,
+            observacao=f"Chamada repetida da aula de {base_label} ({base_hour})",
+        )
+        db.add(rep)
+        await db.flush()
+        created += 1
+        idem = build_siga_idempotency_key(
+            base.school_date, gr.id, student.id, effective_disciplina=gr.disciplina
+        )
+        dup_log = (
+            await db.execute(select(SyncSigaLog.id).where(SyncSigaLog.idempotency_key == idem))
+        ).scalar_one_or_none()
+        if dup_log is None:
+            log = SyncSigaLog(
+                idempotency_key=idem,
+                presenca_aula_id=rep.id,
+                student_id=student.id,
+                grade_horaria_id=gr.id,
+                status=SigaSyncStatus.PENDING,
+                attempts=0,
+            )
+            db.add(log)
+            await db.flush()
+            log_ids.append(log.id)
+    return created, log_ids
 
 
 def resolve_grade_for_reading(
@@ -297,9 +469,20 @@ async def ingest_classroom_readings(
 
         norm_uid = normalize_card_uid(item.card_uid)
         occ_utc = ensure_utc_datetime(item.timestamp)
+        clock_skew_note: str | None = None
+        if not item.is_offline_sync and abs((now_utc - occ_utc).total_seconds()) > 120:
+            skew_min = int(round(abs((now_utc - occ_utc).total_seconds()) / 60))
+            occ_utc = now_utc
+            clock_skew_note = (
+                f"Horário ajustado pelo servidor (relógio do PC divergia em ~{skew_min} min)"
+            )
+
         occ_local = occ_utc.astimezone(settings.school_tz)
         school_dt = compute_school_date(occ_utc)
         weekday = occ_local.weekday()
+        local_code = normalize_local_code(item.local_aula)
+        repeat_n = int(getattr(item, "repeat_slots", 0) or 0)
+        substitute = (item.substitute_teacher or "").strip() or None
 
         ext_id = (
             item.event_id.strip()
@@ -369,24 +552,25 @@ async def ingest_classroom_readings(
             else PresencaAulaOrigem.USB_HID_SALA
         )
 
-        # Carregar grade horária ativa da sala naquele dia da semana
-        grades_day = list(
-            (
-                await db.execute(
-                    select(GradeHoraria).where(
-                        GradeHoraria.sala_id == sala.id,
-                        GradeHoraria.dia_semana == weekday,
-                        GradeHoraria.is_active.is_(True),
-                    )
-                )
-            )
-            .scalars()
-            .all()
+        # Carregar grade horária ativa do dia (da sala OU da turma ativa, cobrindo aulas em Informática/Artes)
+        active_turma_clean = (item.active_turma or "").strip()
+        grades_stmt = select(GradeHoraria).where(
+            GradeHoraria.dia_semana == weekday,
+            GradeHoraria.is_active.is_(True),
         )
+        if active_turma_clean:
+            grades_stmt = grades_stmt.where(
+                (GradeHoraria.sala_id == sala.id)
+                | (GradeHoraria.turma == active_turma_clean)
+            )
+        else:
+            grades_stmt = grades_stmt.where(GradeHoraria.sala_id == sala.id)
+
+        grades_day = list((await db.execute(grades_stmt)).scalars().all())
 
         matched_grade: GradeHoraria | None = None
         att_status: PresencaAulaStatus
-        obs_notes: list[str] = []
+        obs_notes: list[str] = [clock_skew_note] if clock_skew_note else []
         result_detail: str | None = None
 
         if student is None:
@@ -445,18 +629,57 @@ async def ingest_classroom_readings(
             if item.override_disciplina and item.override_disciplina.strip()
             else None
         )
+
+        # GoMaker (reuniões/atividades extraclasse): multi-turma, sem grade e sem SIGA
+        gomaker_mode = bool(local_code == "gomaker" and student is not None and student.is_active)
+        if gomaker_mode:
+            matched_grade = None
+            att_status = PresencaAulaStatus.PRESENT
+            obs_notes = []
+            result_detail = None
+
         effective_disc = override_clean or (
             matched_grade.disciplina if matched_grade else None
         )
+        if gomaker_mode and not effective_disc:
+            effective_disc = "Atividade GoMaker"
         effective_turma = (
-            item.active_turma.strip()
-            if item.active_turma and item.active_turma.strip()
+            student.grade_class
+            if gomaker_mode and student is not None
             else (
-                matched_grade.turma
-                if matched_grade
-                else (student.grade_class if student else None)
+                item.active_turma.strip()
+                if item.active_turma and item.active_turma.strip()
+                else (
+                    matched_grade.turma
+                    if matched_grade
+                    else (student.grade_class if student else None)
+                )
             )
         )
+
+        # Local da aula: Informática/Artes/GoMaker (automático pela disciplina ou escolhido)
+        presenca_sala = sala
+        local_label: str | None = None
+        if student is not None and student.is_active:
+            space_code = local_code or space_for_discipline(effective_disc)
+            if space_code:
+                space_sala = await get_or_create_special_sala(db, salas_by_code, space_code)
+                local_label = SPECIAL_SPACES[space_code]
+                if space_code == "gomaker" or space_for_discipline(effective_disc) == space_code:
+                    presenca_sala = space_sala
+                else:
+                    obs_notes.append(f"Aula realizada na {local_label}")
+            if substitute:
+                titular = await resolve_titular_professor(
+                    db, effective_turma, effective_disc, matched_grade
+                )
+                if titular and _fold(titular) != _fold(substitute):
+                    obs_notes.append(
+                        f"Professor(a) {titular} não estava presente; "
+                        f"aula conduzida por {substitute}"
+                    )
+                else:
+                    obs_notes.append(f"Aula conduzida pelo(a) professor(a) {substitute}")
 
         # 2. Idempotência funcional por aula/disciplina/dia: evita duplicar presença
         #    tanto em aulas regulares da grade quanto em aulas extras/substituições.
@@ -496,6 +719,21 @@ async def ingest_classroom_readings(
                 duplicates_count += 1
                 sala.last_read_at = now_utc
                 device.last_seen_at = now_utc
+                replicated_dup = 0
+                if (
+                    repeat_n != 0
+                    and matched_grade is not None
+                    and att_status in (PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE)
+                ):
+                    replicated_dup, dup_log_ids = await replicate_presence_to_following_slots(
+                        db,
+                        base=existing_class_att,
+                        base_grade=matched_grade,
+                        student=student,
+                        repeat_slots=repeat_n,
+                        effective_turma=effective_turma,
+                    )
+                    siga_log_ids_to_dispatch.extend(dup_log_ids)
                 results.append(
                     SalaReadingResultItem(
                         external_event_id=ext_id,
@@ -511,6 +749,7 @@ async def ingest_classroom_readings(
                         disciplina=effective_disc,
                         occurred_at=existing_class_att.occurred_at,
                         siga_queued=False,
+                        replicated_slots=replicated_dup,
                         detail=(
                             f"Presença já registrada nesta aula ({effective_disc or 'atual'}) hoje."
                         ),
@@ -535,7 +774,7 @@ async def ingest_classroom_readings(
                 )
 
         presenca = PresencaAula(
-            sala_id=sala.id,
+            sala_id=presenca_sala.id,
             grade_horaria_id=matched_grade.id if matched_grade else None,
             student_id=student.id if student else None,
             device_id=device.id,
@@ -552,6 +791,8 @@ async def ingest_classroom_readings(
             ),
             disciplina_efetiva=effective_disc,
             turma_efetiva=effective_turma,
+            local_aula=local_label,
+            professor_substituto=substitute,
             observacao=" | ".join(obs_notes) if obs_notes else None,
         )
         db.add(presenca)
@@ -586,6 +827,23 @@ async def ingest_classroom_readings(
                 siga_log_ids_to_dispatch.append(siga_log.id)
                 siga_queued_now = True
 
+        replicated_now = 0
+        if (
+            repeat_n != 0
+            and matched_grade is not None
+            and student is not None
+            and att_status in (PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE)
+        ):
+            replicated_now, rep_log_ids = await replicate_presence_to_following_slots(
+                db,
+                base=presenca,
+                base_grade=matched_grade,
+                student=student,
+                repeat_slots=repeat_n,
+                effective_turma=effective_turma,
+            )
+            siga_log_ids_to_dispatch.extend(rep_log_ids)
+
         sala.last_read_at = now_utc
         device.last_seen_at = now_utc
         if origem == PresencaAulaOrigem.OFFLINE_SYNC:
@@ -606,6 +864,7 @@ async def ingest_classroom_readings(
                 disciplina=effective_disc,
                 occurred_at=occ_utc,
                 siga_queued=siga_queued_now,
+                replicated_slots=replicated_now,
                 detail=result_detail,
             )
         )
@@ -681,3 +940,132 @@ async def find_students_at_gate_but_missing_in_classrooms(
     ]
     alerts.sort(key=lambda a: (a.grade_class, a.full_name))
     return alerts
+
+
+async def find_overdue_classes_without_attendance(
+    db: AsyncSession,
+    target_date: date,
+    *,
+    reference_utc: datetime | None = None,
+) -> list[ClassWithoutAttendanceAlert]:
+    """
+    Item 5: Alerta para a Direção quando uma aula prevista para `target_date` já
+    ultrapassou o tempo completo da aula (`now > hora_fim`) sem nenhuma leitura
+    válida registrada na turma/horário (quando há alunos ativos na turma).
+    """
+    settings = get_settings()
+    now_utc = reference_utc or datetime.now(UTC)
+    now_local = now_utc.astimezone(settings.school_tz)
+    school_today = compute_school_date(now_utc)
+
+    # Para datas futuras não há aula encerrada
+    if target_date > school_today:
+        return []
+
+    weekday = target_date.weekday()
+    grades_stmt = (
+        select(GradeHoraria, Sala)
+        .outerjoin(Sala, GradeHoraria.sala_id == Sala.id)
+        .where(
+            GradeHoraria.dia_semana == weekday,
+            GradeHoraria.is_active.is_(True),
+        )
+        .order_by(GradeHoraria.hora_inicio.asc(), GradeHoraria.turma.asc())
+    )
+    grade_rows = (await db.execute(grades_stmt)).all()
+    if not grade_rows:
+        return []
+
+    # Presenças válidas registradas na data por grade_horaria_id e por (turma, disciplina)
+    pres_stmt = select(
+        PresencaAula.grade_horaria_id,
+        PresencaAula.turma_efetiva,
+        PresencaAula.disciplina_efetiva,
+    ).where(
+        PresencaAula.school_date == target_date,
+        PresencaAula.status.in_([PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE]),
+    )
+    pres_rows = (await db.execute(pres_stmt)).all()
+    attended_grade_ids = {gid for gid, _, _ in pres_rows if gid is not None}
+    attended_turma_disc = {
+        ((t or "").strip().lower(), (d or "").strip().lower())
+        for _, t, d in pres_rows
+        if t and d
+    }
+
+    # Alunos presentes na portaria na data por turma (para enriquecer o alerta)
+    gate_stmt = (
+        select(AccessEvent.student_id, Student.grade_class)
+        .join(Student, AccessEvent.student_id == Student.id)
+        .where(
+            AccessEvent.school_date == target_date,
+            AccessEvent.event_type == AccessEventType.ENTRY,
+            Student.is_active.is_(True),
+        )
+    )
+    gate_students_by_turma: dict[str, set[int]] = {}
+    for st_id, gr_cls in (await db.execute(gate_stmt)).all():
+        if st_id and gr_cls:
+            gate_students_by_turma.setdefault(gr_cls, set()).add(st_id)
+
+    # Contagem de alunos ativos por turma (ignora turmas vazias sem alunos cadastrados)
+    active_by_turma: dict[str, int] = {}
+    for gr_cls, st_id in (
+        await db.execute(
+            select(Student.grade_class, Student.id).where(Student.is_active.is_(True))
+        )
+    ).all():
+        active_by_turma[gr_cls] = active_by_turma.get(gr_cls, 0) + 1
+
+    # Professores titulares customizados
+    prof_map: dict[tuple[str, str], str] = {}
+    for p_turma, p_disc, p_nome in (
+        await db.execute(
+            select(
+                ProfessorDisciplina.turma,
+                ProfessorDisciplina.disciplina,
+                ProfessorDisciplina.professor_nome,
+            )
+        )
+    ).all():
+        prof_map[(p_turma, p_disc)] = p_nome
+
+    overdue_alerts: list[ClassWithoutAttendanceAlert] = []
+    for gr, sala_obj in grade_rows:
+        if active_by_turma.get(gr.turma, 0) == 0:
+            continue
+
+        end_local = datetime.combine(
+            target_date, gr.hora_fim, tzinfo=settings.school_tz
+        )
+        # Só alerta quando o tempo total da aula já foi excedido!
+        if target_date == school_today and now_local <= end_local:
+            continue
+
+        if gr.id in attended_grade_ids:
+            continue
+        if (gr.turma.strip().lower(), gr.disciplina.strip().lower()) in attended_turma_disc:
+            continue
+
+        mins_overdue = (
+            max(1, int((now_local - end_local).total_seconds() // 60))
+            if target_date == school_today
+            else 0
+        )
+        prof_name = prof_map.get((gr.turma, gr.disciplina)) or gr.professor_nome
+
+        overdue_alerts.append(
+            ClassWithoutAttendanceAlert(
+                grade_horaria_id=gr.id,
+                turma=gr.turma,
+                disciplina=gr.disciplina,
+                professor_nome=prof_name,
+                sala_nome=sala_obj.nome if sala_obj else None,
+                hora_inicio=gr.hora_inicio.strftime("%H:%M"),
+                hora_fim=gr.hora_fim.strftime("%H:%M"),
+                minutes_overdue=mins_overdue,
+                students_at_gate=len(gate_students_by_turma.get(gr.turma, set())),
+            )
+        )
+
+    return overdue_alerts

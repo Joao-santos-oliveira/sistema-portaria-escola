@@ -372,8 +372,11 @@ async def ingest_canonical_events(
 
         raw_meta = item.raw_payload or {}
         is_manual = bool(raw_meta.get("manual_entry", False))
-        obs_text = raw_meta.get("reason") if is_manual else None
-        op_name = raw_meta.get("operator_name") if is_manual else None
+        is_auto_closed = bool(raw_meta.get("auto_closed", False))
+        auth_by_raw = raw_meta.get("authorized_by")
+        auth_by = str(auth_by_raw).strip()[:160] if auth_by_raw else None
+        obs_text = raw_meta.get("reason") if (is_manual or is_auto_closed) else None
+        op_name = raw_meta.get("operator_name") if (is_manual or is_auto_closed) else None
 
         db_event = AccessEvent(
             device_id=device.id,
@@ -393,6 +396,8 @@ async def ingest_canonical_events(
             is_offline_sync=is_offline,
             recalculated=False,
             rapid_turnaround=False,
+            auto_closed=is_auto_closed,
+            authorized_by=auth_by,
             raw_payload=item.raw_payload,
         )
         db.add(db_event)
@@ -509,3 +514,123 @@ async def ingest_canonical_events(
         recalculated_days=recalculated_days_count,
         results=results,
     )
+
+
+async def auto_close_open_school_day_entries(
+    db: AsyncSession,
+    *,
+    target_date: date | None = None,
+    closing_hour: int = 19,
+    closing_minute: int = 0,
+    operator_label: str = "Fechamento Automático 19h",
+) -> dict[str, int | str]:
+    """
+    Item 1: Fecha automaticamente às 19h os alunos que registraram ENTRADA no dia,
+    mas esqueceram de passar o cartão na saída, gravando um evento `EXIT` auditável
+    com `auto_closed=True` e observação `"Saída não registrada (fechamento automático às 19h)"`.
+    Totalmente idempotente por `(student_id, target_date)`.
+    """
+    from datetime import time as dt_time
+
+    settings = get_settings()
+    now_utc = datetime.now(UTC)
+    eff_date = target_date or compute_school_date(now_utc)
+
+    device = (
+        await db.execute(select(Device).order_by(Device.id.asc()).limit(1))
+    ).scalar_one_or_none()
+    if device is None:
+        return {"school_date": eff_date.isoformat(), "closed_count": 0}
+
+    ev_stmt = (
+        select(AccessEvent)
+        .options(selectinload(AccessEvent.student))
+        .where(
+            AccessEvent.school_date == eff_date,
+            AccessEvent.is_ignored.is_(False),
+            AccessEvent.event_type.in_([AccessEventType.ENTRY, AccessEventType.EXIT]),
+        )
+        .order_by(AccessEvent.occurred_at.asc(), AccessEvent.id.asc())
+    )
+    events = list((await db.execute(ev_stmt)).scalars().all())
+
+    still_inside: dict[int, AccessEvent] = {}
+    for ev in events:
+        if ev.student_id is None:
+            continue
+        if ev.event_type == AccessEventType.ENTRY:
+            still_inside[ev.student_id] = ev
+        elif ev.event_type == AccessEventType.EXIT:
+            still_inside.pop(ev.student_id, None)
+
+    if not still_inside:
+        return {"school_date": eff_date.isoformat(), "closed_count": 0}
+
+    close_local = datetime.combine(
+        eff_date, dt_time(closing_hour, closing_minute), tzinfo=settings.school_tz
+    )
+    close_utc = close_local.astimezone(UTC)
+
+    sys_settings = await get_or_create_system_settings(db)
+    closed_count = 0
+
+    for st_id, last_entry in still_inside.items():
+        ext_id = f"autoclose-{eff_date.isoformat()}-s{st_id}"
+        existing_close = (
+            await db.execute(
+                select(AccessEvent).where(
+                    AccessEvent.device_id == device.id,
+                    AccessEvent.external_event_id == ext_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_close is not None:
+            continue
+
+        last_occ_utc = (
+            last_entry.occurred_at
+            if last_entry.occurred_at.tzinfo
+            else last_entry.occurred_at.replace(tzinfo=UTC)
+        )
+        eff_close_utc = (
+            close_utc if close_utc > last_occ_utc else last_occ_utc + timedelta(minutes=1)
+        )
+
+        close_ev = AccessEvent(
+            device_id=device.id,
+            external_event_id=ext_id,
+            student_id=st_id,
+            raw_card_uid=last_entry.raw_card_uid,
+            card_uid=last_entry.card_uid,
+            occurred_at=eff_close_utc,
+            ingested_at=now_utc,
+            school_date=eff_date,
+            event_type=AccessEventType.EXIT,
+            forced_direction="EXIT",
+            is_manual_entry=False,
+            is_ignored=False,
+            observation="Saída não registrada no leitor (fechamento automático às 19h)",
+            operator_name=operator_label,
+            is_offline_sync=False,
+            recalculated=False,
+            rapid_turnaround=False,
+            auto_closed=True,
+            authorized_by=None,
+            raw_payload={"auto_closed": True, "closing_hour": closing_hour},
+        )
+        db.add(close_ev)
+        await db.flush()
+
+        if last_entry.student is not None:
+            await recalculate_student_day(
+                db,
+                student=last_entry.student,
+                school_date=eff_date,
+                debounce_seconds=sys_settings.debounce_seconds,
+                entry_exit_lock_minutes=sys_settings.entry_exit_lock_minutes,
+                min_dwell_warning_minutes=sys_settings.min_dwell_warning_minutes,
+            )
+        closed_count += 1
+
+    await db.commit()
+    return {"school_date": eff_date.isoformat(), "closed_count": closed_count}

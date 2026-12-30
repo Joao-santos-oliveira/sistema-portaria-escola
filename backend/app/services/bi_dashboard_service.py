@@ -1,8 +1,8 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 import io
 import json
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
@@ -16,15 +16,28 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
     Image as RLImage,
+    PageBreak,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
     Table,
     TableStyle,
 )
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
-from app.models import AccessEvent, Student
+from app.core.school_classes import pedagogical_sort_key
+from app.models import (
+    AccessEvent,
+    AccessEventType,
+    DailyClosingReport,
+    PresencaAula,
+    PresencaAulaOrigem,
+    PresencaAulaStatus,
+    Student,
+)
 from app.schemas import DashboardSummary, PeriodAnalyticsResponse
 from app.services.export_service import EVENT_TYPE_PT
 
@@ -1188,3 +1201,393 @@ def generate_period_executive_xlsx(
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
+
+
+# ==============================================================================
+# 5. RELATÓRIO PDF DE FECHAMENTO DIÁRIO POR TURMA (18h — PORTARIA + 14 SALAS)
+# ==============================================================================
+async def build_and_store_daily_closing_report(
+    db: AsyncSession,
+    target_date: date,
+) -> tuple[bytes, dict[str, Any]]:
+    """
+    Item 15: Consolida o Fechamento do Dia às 18h por turma (faltas gerais, atrasos
+    em sala, presenças sem cartão, saídas antecipadas autorizadas e saídas não
+    registradas), gera um PDF vetorial A4 e salva em `daily_closing_reports`.
+    """
+    active_students = list(
+        (
+            await db.execute(
+                select(Student)
+                .where(Student.is_active.is_(True))
+                .order_by(Student.grade_class, Student.full_name)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    day_events = list(
+        (
+            await db.execute(
+                select(AccessEvent)
+                .options(selectinload(AccessEvent.student))
+                .where(
+                    AccessEvent.school_date == target_date,
+                    AccessEvent.is_ignored.is_(False),
+                )
+                .order_by(AccessEvent.occurred_at.asc(), AccessEvent.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    day_presencas = list(
+        (
+            await db.execute(
+                select(PresencaAula)
+                .options(
+                    selectinload(PresencaAula.student),
+                    selectinload(PresencaAula.grade_horaria),
+                )
+                .where(PresencaAula.school_date == target_date)
+                .order_by(PresencaAula.occurred_at.asc(), PresencaAula.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    gate_present_ids: set[int] = set()
+    gate_inside_ids: set[int] = set()
+    auto_closed_ids: set[int] = set()
+    manual_gate_ids: set[int] = set()
+    authorized_exits: list[tuple[str, str, str]] = []
+
+    for ev in day_events:
+        if not ev.student_id:
+            continue
+        if ev.event_type == AccessEventType.ENTRY:
+            gate_present_ids.add(ev.student_id)
+            gate_inside_ids.add(ev.student_id)
+            if ev.is_manual_entry:
+                manual_gate_ids.add(ev.student_id)
+        elif ev.event_type == AccessEventType.EXIT:
+            gate_present_ids.add(ev.student_id)
+            gate_inside_ids.discard(ev.student_id)
+            if getattr(ev, "auto_closed", False):
+                auto_closed_ids.add(ev.student_id)
+            if getattr(ev, "authorized_by", None) and ev.student:
+                authorized_exits.append(
+                    (
+                        ev.student.grade_class,
+                        ev.student.full_name,
+                        f"{_to_local_dt(ev.occurred_at).strftime('%H:%M')} (por {ev.authorized_by})",
+                    )
+                )
+
+    class_present_ids: set[int] = set()
+    late_records_by_student: set[int] = set()
+    manual_class_ids: set[int] = set()
+
+    for p in day_presencas:
+        if not p.student_id:
+            continue
+        if p.status in (PresencaAulaStatus.PRESENT, PresencaAulaStatus.LATE):
+            class_present_ids.add(p.student_id)
+        if p.status == PresencaAulaStatus.LATE:
+            late_records_by_student.add(p.student_id)
+        if p.origem == PresencaAulaOrigem.MANUAL_COORDENACAO:
+            manual_class_ids.add(p.student_id)
+
+    any_present_ids = gate_present_ids | class_present_ids
+    no_card_ids = manual_gate_ids | manual_class_ids
+    missing_exit_ids = gate_inside_ids | auto_closed_ids
+
+    by_class: dict[str, list[Student]] = {}
+    for st in active_students:
+        by_class.setdefault(st.grade_class, []).append(st)
+
+    ordered_classes = sorted(by_class.keys(), key=pedagogical_sort_key)
+
+    # Montagem do PDF A4 Retrato por Turma
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=14 * mm,
+        rightMargin=14 * mm,
+        topMargin=12 * mm,
+        bottomMargin=12 * mm,
+        title=f"Fechamento Diário por Turma - {target_date}",
+    )
+
+    ces_green = colors.HexColor("#14532D")
+    slate_900 = colors.HexColor("#0F172A")
+    slate_600 = colors.HexColor("#475569")
+    slate_200 = colors.HexColor("#E2E8F0")
+    slate_50 = colors.HexColor("#F8FAFC")
+
+    styles = getSampleStyleSheet()
+    title_st = ParagraphStyle(
+        "CloseTitle",
+        parent=styles["Heading1"],
+        fontName="Helvetica-Bold",
+        fontSize=14,
+        leading=18,
+        textColor=slate_900,
+    )
+    sub_st = ParagraphStyle(
+        "CloseSub",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=8.5,
+        leading=11,
+        textColor=slate_600,
+    )
+    sec_st = ParagraphStyle(
+        "CloseSec",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=10,
+        leading=13,
+        textColor=ces_green,
+        spaceBefore=7,
+        spaceAfter=3,
+    )
+    cell_st = ParagraphStyle(
+        "CloseCell",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=7.8,
+        leading=10,
+        textColor=slate_900,
+    )
+
+    date_br = target_date.strftime("%d/%m/%Y")
+    now_br = datetime.now(UTC).astimezone(get_settings().school_tz).strftime("%d/%m/%Y às %H:%M")
+
+    story: list[Any] = []
+    hdr_left = [
+        Paragraph("Relatório de Fechamento Diário por Turma", title_st),
+        Paragraph(
+            f"Cooperativa Educacional Sarom (CES) • Data Letiva: <b>{date_br}</b> • Emitido em {now_br}",
+            sub_st,
+        ),
+    ]
+    if LOGO_PATH.exists():
+        logo_img = RLImage(str(LOGO_PATH), width=28 * mm, height=13 * mm, kind="proportional")
+        hdr_tbl = Table([[hdr_left, logo_img]], colWidths=[150 * mm, 32 * mm])
+    else:
+        hdr_tbl = Table([[hdr_left]], colWidths=[182 * mm])
+    hdr_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
+    story.append(hdr_tbl)
+    story.append(Spacer(1, 4 * mm))
+
+    total_enrolled = len(active_students)
+    total_present = sum(1 for s in active_students if s.id in any_present_ids)
+    total_absent = total_enrolled - total_present
+    total_late = sum(1 for s in active_students if s.id in late_records_by_student)
+    total_no_card = sum(1 for s in active_students if s.id in no_card_ids)
+    total_missing_exit = sum(1 for s in active_students if s.id in missing_exit_ids)
+
+    kpi_rows = [
+        [
+            "Matriculados",
+            "Presentes",
+            "Faltas no Dia",
+            "Com Atraso",
+            "Sem Cartão",
+            "Saída Não Registrada",
+        ],
+        [
+            str(total_enrolled),
+            str(total_present),
+            str(total_absent),
+            str(total_late),
+            str(total_no_card),
+            str(total_missing_exit),
+        ],
+    ]
+    kpi_tbl = Table(kpi_rows, colWidths=[30.3 * mm] * 6)
+    kpi_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), ces_green),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, 0), 8),
+                ("BACKGROUND", (0, 1), (-1, 1), slate_50),
+                ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 1), (-1, 1), 11),
+                ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("GRID", (0, 0), (-1, -1), 0.5, slate_200),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    story.append(kpi_tbl)
+    story.append(Spacer(1, 4 * mm))
+
+    # Tabela Consolidada por Turma
+    story.append(Paragraph("1. Resumo Consolidado por Turma", sec_st))
+    cls_table_rows: list[list[Any]] = [
+        [
+            "Turma",
+            "Matric.",
+            "Pres.",
+            "Faltas",
+            "Atrasos",
+            "Sem Cartão",
+            "Saída s/ Leitura",
+        ]
+    ]
+    detail_blocks: list[list[Any]] = []
+
+    for cls_name in ordered_classes:
+        sts = by_class[cls_name]
+        c_absent = [s.full_name for s in sts if s.id not in any_present_ids]
+        c_late = [s.full_name for s in sts if s.id in late_records_by_student]
+        c_nocard = [s.full_name for s in sts if s.id in no_card_ids]
+        c_noexit = [s.full_name for s in sts if s.id in missing_exit_ids]
+        c_pres_cnt = len(sts) - len(c_absent)
+
+        cls_table_rows.append(
+            [
+                cls_name,
+                str(len(sts)),
+                str(c_pres_cnt),
+                str(len(c_absent)),
+                str(len(c_late)),
+                str(len(c_nocard)),
+                str(len(c_noexit)),
+            ]
+        )
+
+        if c_absent or c_late or c_nocard or c_noexit:
+            detail_blocks.append(
+                [
+                    Paragraph(f"<b>{cls_name}</b> ({c_pres_cnt}/{len(sts)} presentes)", cell_st),
+                    Paragraph(", ".join(c_absent) if c_absent else "—", cell_st),
+                    Paragraph(", ".join(c_late) if c_late else "—", cell_st),
+                    Paragraph(", ".join(c_nocard) if c_nocard else "—", cell_st),
+                    Paragraph(", ".join(c_noexit) if c_noexit else "—", cell_st),
+                ]
+            )
+
+    cls_tbl = Table(
+        cls_table_rows,
+        colWidths=[42 * mm, 22 * mm, 22 * mm, 22 * mm, 22 * mm, 26 * mm, 26 * mm],
+    )
+    cls_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), ces_green),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+                ("ALIGN", (0, 0), (0, -1), "LEFT"),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, slate_50]),
+                ("GRID", (0, 0), (-1, -1), 0.4, slate_200),
+                ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+            ]
+        )
+    )
+    story.append(cls_tbl)
+
+    if authorized_exits:
+        story.append(Paragraph("2. Saídas Antecipadas Autorizadas no Dia", sec_st))
+        auth_rows = [["Turma", "Aluno", "Horário e Autorização"]] + [
+            [t, n, info] for t, n, info in authorized_exits
+        ]
+        auth_tbl = Table(auth_rows, colWidths=[38 * mm, 74 * mm, 70 * mm])
+        auth_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), ces_green),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                    ("FONTSIZE", (0, 0), (-1, -1), 8),
+                    ("GRID", (0, 0), (-1, -1), 0.4, slate_200),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+                ]
+            )
+        )
+        story.append(auth_tbl)
+
+    if detail_blocks:
+        story.append(PageBreak())
+        story.append(
+            Paragraph(
+                f"Detalhamento Nominal de Ocorrências por Turma ({date_br})", sec_st
+            )
+        )
+        det_header = [
+            [
+                Paragraph("<b>Turma</b>", cell_st),
+                Paragraph("<b>Faltas</b>", cell_st),
+                Paragraph("<b>Atrasos</b>", cell_st),
+                Paragraph("<b>Sem Cartão</b>", cell_st),
+                Paragraph("<b>Saída Não Reg.</b>", cell_st),
+            ]
+        ]
+        det_tbl = Table(
+            det_header + detail_blocks,
+            colWidths=[28 * mm, 46 * mm, 36 * mm, 36 * mm, 36 * mm],
+            repeatRows=1,
+        )
+        det_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), slate_200),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("GRID", (0, 0), (-1, -1), 0.4, slate_200),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, slate_50]),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ]
+            )
+        )
+        story.append(det_tbl)
+
+    doc.build(story)
+    pdf_bytes = buf.getvalue()
+
+    summary_meta: dict[str, Any] = {
+        "school_date": target_date.isoformat(),
+        "total_enrolled": total_enrolled,
+        "total_present": total_present,
+        "total_absent": total_absent,
+        "total_late": total_late,
+        "total_no_card": total_no_card,
+        "total_missing_exit": total_missing_exit,
+        "authorized_early_exits": len(authorized_exits),
+    }
+
+    existing_rep = (
+        await db.execute(
+            select(DailyClosingReport).where(
+                DailyClosingReport.school_date == target_date
+            )
+        )
+    ).scalar_one_or_none()
+    if existing_rep is None:
+        db.add(
+            DailyClosingReport(
+                school_date=target_date,
+                generated_at=datetime.now(UTC),
+                pdf_content=pdf_bytes,
+                summary=summary_meta,
+            )
+        )
+    else:
+        existing_rep.generated_at = datetime.now(UTC)
+        existing_rep.pdf_content = pdf_bytes
+        existing_rep.summary = summary_meta
+
+    await db.commit()
+    return pdf_bytes, summary_meta

@@ -15,6 +15,9 @@ export interface OfflineReadingPayload {
   override_disciplina?: string;
   override_id?: string;
   allow_other_classes?: boolean;
+  repeat_slots?: number;
+  local_aula?: string;
+  substitute_teacher?: string;
 }
 
 export interface QueuedReadingItem {

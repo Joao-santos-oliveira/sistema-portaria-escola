@@ -6,7 +6,12 @@ from sqlalchemy import select
 
 from app.core.database import build_engine
 from app.models import Device, NotificationLog, NotificationStatus
-from app.services.access_engine import ingest_canonical_events
+from app.services.access_engine import (
+    auto_close_open_school_day_entries,
+    compute_school_date,
+    ingest_canonical_events,
+)
+from app.services.bi_dashboard_service import build_and_store_daily_closing_report
 from app.services.device_client import DeviceClient
 from app.services.notification_service import deliver_event_notifications
 from app.workers.celery_app import celery_app
@@ -116,6 +121,42 @@ def sync_all_pull_devices_task() -> dict:
 def retry_failed_notifications_task() -> dict:
     retried = asyncio.run(_run_retry_failed_notifications())
     return {"retried_sent": retried}
+
+
+async def _run_generate_daily_closing_report_18h() -> dict:
+    local_engine = build_engine()
+    session_factory = async_sessionmaker(local_engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with session_factory() as db:
+            today = compute_school_date(datetime.now(UTC))
+            _, meta = await build_and_store_daily_closing_report(db, today)
+            return meta
+    finally:
+        await local_engine.dispose()
+
+
+async def _run_auto_close_open_entries_19h() -> dict:
+    local_engine = build_engine()
+    session_factory = async_sessionmaker(local_engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with session_factory() as db:
+            today = compute_school_date(datetime.now(UTC))
+            res = await auto_close_open_school_day_entries(db, target_date=today)
+            # Atualiza também o PDF de fechamento após o encerramento automático das 19h
+            await build_and_store_daily_closing_report(db, today)
+            return res
+    finally:
+        await local_engine.dispose()
+
+
+@celery_app.task(name="app.workers.tasks.generate_daily_closing_report_task")
+def generate_daily_closing_report_task() -> dict:
+    return asyncio.run(_run_generate_daily_closing_report_18h())
+
+
+@celery_app.task(name="app.workers.tasks.auto_close_open_entries_task")
+def auto_close_open_entries_task() -> dict:
+    return asyncio.run(_run_auto_close_open_entries_19h())
 
 
 def enqueue_notification_safe(access_event_id: int) -> None:

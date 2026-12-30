@@ -257,6 +257,8 @@ class AccessEventRead(BaseModel):
     is_offline_sync: bool
     recalculated: bool
     rapid_turnaround: bool
+    auto_closed: bool = False
+    authorized_by: str | None = None
 
 
 class PresentStudentItem(BaseModel):
@@ -401,6 +403,11 @@ class ManualAccessRecordRequest(BaseModel):
     reason: str | None = Field(
         default="Esqueceu o cartão RFID em casa", max_length=500
     )
+    authorized_by: str | None = Field(
+        default=None,
+        max_length=160,
+        description="Quem autorizou a saída antecipada (libera o bloqueio anti-engano)",
+    )
 
 
 class EventOperatorActionRequest(BaseModel):
@@ -409,6 +416,7 @@ class EventOperatorActionRequest(BaseModel):
         default=None, description="AUTO, ENTRY, or EXIT"
     )
     observation: str | None = Field(default=None, max_length=500)
+    authorized_by: str | None = Field(default=None, max_length=160)
 
 
 # ==============================================================================
@@ -555,6 +563,14 @@ class SalaReadingInput(BaseModel):
     override_disciplina: str | None = Field(default=None, max_length=160)
     override_id: str | None = Field(default=None, max_length=80)
     allow_other_classes: bool = False
+    repeat_slots: int = Field(
+        default=0,
+        ge=-1,
+        le=12,
+        description="0=só esta aula; N=replica nas próximas N aulas da turma; -1=todas as restantes do dia",
+    )
+    local_aula: str | None = Field(default=None, max_length=80)
+    substitute_teacher: str | None = Field(default=None, max_length=200)
 
 
 class SalaBatchEventItem(BaseModel):
@@ -567,6 +583,9 @@ class SalaBatchEventItem(BaseModel):
     override_disciplina: str | None = Field(default=None, max_length=160)
     override_id: str | None = Field(default=None, max_length=80)
     allow_other_classes: bool = False
+    repeat_slots: int = Field(default=0, ge=-1, le=12)
+    local_aula: str | None = Field(default=None, max_length=80)
+    substitute_teacher: str | None = Field(default=None, max_length=200)
 
 
 class SalaBatchReadingInput(BaseModel):
@@ -588,6 +607,7 @@ class SalaReadingResultItem(BaseModel):
     disciplina: str | None = None
     occurred_at: datetime
     siga_queued: bool = False
+    replicated_slots: int = 0
     detail: str | None = None
 
 
@@ -620,6 +640,9 @@ class PresencaAulaRead(BaseModel):
     origem: PresencaAulaOrigem
     siga_sync_status: SigaSyncStatus
     observacao: str | None
+    local_aula: str | None = None
+    professor_substituto: str | None = None
+    professor_titular: str | None = None
 
 
 class ManualClassroomAttendanceRequest(BaseModel):
@@ -632,6 +655,9 @@ class ManualClassroomAttendanceRequest(BaseModel):
     observacao: str | None = Field(
         default="Presença lançada manualmente pela coordenação", max_length=500
     )
+    repeat_slots: int = Field(default=0, ge=-1, le=12)
+    local_aula: str | None = Field(default=None, max_length=80)
+    substitute_teacher: str | None = Field(default=None, max_length=200)
 
 
 class ClassroomLiveAlertStudent(BaseModel):
@@ -640,6 +666,42 @@ class ClassroomLiveAlertStudent(BaseModel):
     enrollment_code: str
     grade_class: str
     gate_entered_at: datetime
+
+
+class ClassWithoutAttendanceAlert(BaseModel):
+    grade_horaria_id: int
+    turma: str
+    disciplina: str
+    professor_nome: str | None = None
+    sala_nome: str | None = None
+    hora_inicio: str
+    hora_fim: str
+    minutes_overdue: int
+    students_at_gate: int
+
+
+class ProfessorDisciplinaItem(BaseModel):
+    turma: str
+    disciplina: str
+    professor_nome: str | None = None
+    aulas_semana: int = 0
+
+
+class ProfessorDisciplinaUpsert(BaseModel):
+    turma: str = Field(min_length=1, max_length=100)
+    disciplina: str = Field(min_length=1, max_length=160)
+    professor_nome: str | None = Field(default=None, max_length=200)
+    apply_to_grades: bool = True
+
+
+class FrequentForgotCardItem(BaseModel):
+    student_id: int
+    full_name: str
+    enrollment_code: str
+    grade_class: str
+    days_count: int
+    dates: list[date]
+    guardians: list[dict[str, str]] = []
 
 
 class ClassroomSummaryResponse(BaseModel):
@@ -653,6 +715,7 @@ class ClassroomSummaryResponse(BaseModel):
     siga_sincronizados: int
     siga_falhas: int
     missing_in_classroom_alerts: list[ClassroomLiveAlertStudent]
+    classes_without_attendance: list["ClassWithoutAttendanceAlert"] = []
 
 
 class SyncSigaLogRead(BaseModel):
