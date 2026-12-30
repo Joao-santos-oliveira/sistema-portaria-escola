@@ -135,14 +135,14 @@ async def _run_generate_daily_closing_report_18h() -> dict:
         await local_engine.dispose()
 
 
-async def _run_auto_close_open_entries_19h() -> dict:
+async def _run_auto_close_open_entries_2359() -> dict:
     local_engine = build_engine()
     session_factory = async_sessionmaker(local_engine, class_=AsyncSession, expire_on_commit=False)
     try:
         async with session_factory() as db:
             today = compute_school_date(datetime.now(UTC))
             res = await auto_close_open_school_day_entries(db, target_date=today)
-            # Atualiza também o PDF de fechamento após o encerramento automático das 19h
+            # Atualiza também o PDF de fechamento após o encerramento automático das 23:59
             await build_and_store_daily_closing_report(db, today)
             return res
     finally:
@@ -156,7 +156,7 @@ def generate_daily_closing_report_task() -> dict:
 
 @celery_app.task(name="app.workers.tasks.auto_close_open_entries_task")
 def auto_close_open_entries_task() -> dict:
-    return asyncio.run(_run_auto_close_open_entries_19h())
+    return asyncio.run(_run_auto_close_open_entries_2359())
 
 
 def enqueue_notification_safe(access_event_id: int) -> None:

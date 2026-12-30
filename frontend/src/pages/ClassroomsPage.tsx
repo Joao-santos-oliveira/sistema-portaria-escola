@@ -40,6 +40,8 @@ import {
   checkServerHealth,
   enqueueReading,
   flushOfflineQueue,
+  getClockSkewMinutes,
+  getServerNow,
   getPendingCount,
   loadOfflineCache,
   playOfflineAlertBeep,
@@ -302,7 +304,7 @@ export function ClassroomsPage({
   const [toast, setToast] = useState<string | null>(null);
 
   // Utilitários de data/hora atual
-  const now = new Date();
+  const now = getServerNow();
   const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(
     now.getMinutes()
   ).padStart(2, '0')}`;
@@ -775,7 +777,7 @@ export function ClassroomsPage({
     setCardInput('');
     setLastUsbActivityAt(Date.now());
     setUsbIdleMinutes(0);
-    const nowIso = new Date().toISOString();
+    const nowIso = getServerNow().toISOString();
     const schoolDate = summary?.school_date || nowIso.slice(0, 10);
     const salaTarget = activeSalaForTurma?.codigo || 'sala-01';
     const effectiveLocal =
@@ -1302,6 +1304,14 @@ export function ClassroomsPage({
 
   return (
     <div className="space-y-5 sm:space-y-6">
+      {/* Aviso de relógio do computador desajustado (usa horário do servidor) */}
+      {mode === 'chamada' && getClockSkewMinutes() >= 2 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-950">
+          O relógio deste computador está {getClockSkewMinutes()} min diferente do servidor. O
+          sistema já usa o horário oficial nas chamadas — avise o suporte para ajustar o Windows.
+        </div>
+      )}
+
       {/* Faixa Fixa Persistente de Status Offline / Sincronização (sem roubar foco) */}
       {(syncState === 'done' ||
         syncState === 'syncing' ||

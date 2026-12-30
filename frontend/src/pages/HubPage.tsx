@@ -355,7 +355,7 @@ export function HubPage() {
             <div className="bg-slate-50/80 border-t border-slate-100 px-4 sm:px-7 py-2.5 flex items-center justify-between text-xs">
               <span className="text-slate-500 font-medium">
                 Fechamento automático:{' '}
-                <strong className="text-slate-700">19:00</strong>
+                <strong className="text-slate-700">23:59</strong>
               </span>
               <Link
                 to="/portaria"

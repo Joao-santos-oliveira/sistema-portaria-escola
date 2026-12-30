@@ -143,16 +143,52 @@ export async function loadOfflineCache<T>(key: string): Promise<T | null> {
   }
 }
 
+const CLOCK_OFFSET_KEY = 'ces_sarom_clock_offset_ms';
+
+/** Diferença (ms) entre o relógio do servidor e o relógio deste computador. */
+export function getClockOffsetMs(): number {
+  try {
+    const raw = localStorage.getItem(CLOCK_OFFSET_KEY);
+    const val = raw ? Number(raw) : 0;
+    return Number.isFinite(val) ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Horário oficial (servidor) estimado; funciona offline com o último ajuste conhecido. */
+export function getServerNow(): Date {
+  return new Date(Date.now() + getClockOffsetMs());
+}
+
+export function getClockSkewMinutes(): number {
+  return Math.round(Math.abs(getClockOffsetMs()) / 60000);
+}
+
 export async function checkServerHealth(timeoutMs = 3000): Promise<boolean> {
   if (!navigator.onLine) return false;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const t0 = Date.now();
     const resp = await fetch('/api/v1/health', {
       method: 'GET',
       cache: 'no-store',
       signal: controller.signal,
     });
+    if (resp.ok) {
+      try {
+        const body = (await resp.json()) as { timestamp_utc?: string };
+        const serverMs = body.timestamp_utc ? Date.parse(body.timestamp_utc) : NaN;
+        if (Number.isFinite(serverMs)) {
+          const t1 = Date.now();
+          const offset = serverMs + (t1 - t0) / 2 - t1;
+          localStorage.setItem(CLOCK_OFFSET_KEY, String(Math.round(offset)));
+        }
+      } catch {
+        // ignora falhas ao ler o horário do servidor
+      }
+    }
     return resp.ok;
   } catch {
     return false;

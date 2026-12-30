@@ -469,14 +469,6 @@ async def ingest_classroom_readings(
 
         norm_uid = normalize_card_uid(item.card_uid)
         occ_utc = ensure_utc_datetime(item.timestamp)
-        clock_skew_note: str | None = None
-        if not item.is_offline_sync and abs((now_utc - occ_utc).total_seconds()) > 120:
-            skew_min = int(round(abs((now_utc - occ_utc).total_seconds()) / 60))
-            occ_utc = now_utc
-            clock_skew_note = (
-                f"Horário ajustado pelo servidor (relógio do PC divergia em ~{skew_min} min)"
-            )
-
         occ_local = occ_utc.astimezone(settings.school_tz)
         school_dt = compute_school_date(occ_utc)
         weekday = occ_local.weekday()
@@ -570,7 +562,7 @@ async def ingest_classroom_readings(
 
         matched_grade: GradeHoraria | None = None
         att_status: PresencaAulaStatus
-        obs_notes: list[str] = [clock_skew_note] if clock_skew_note else []
+        obs_notes: list[str] = []
         result_detail: str | None = None
 
         if student is None:

@@ -19,23 +19,6 @@ celery_app.conf.update(
     accept_content=["json"],
     result_serializer="json",
     task_track_started=True,
-    broker_connection_retry=False,
-    broker_connection_max_retries=1,
-    redis_max_retries=1,
-    result_backend_transport_options={
-        "max_retries": 1,
-        "interval_start": 0,
-        "interval_step": 0,
-        "interval_max": 0,
-        "socket_connect_timeout": 1,
-    },
-    broker_transport_options={
-        "max_retries": 1,
-        "interval_start": 0,
-        "interval_step": 0,
-        "interval_max": 0,
-        "socket_connect_timeout": 1,
-    },
     task_routes={
         "app.workers.siga_sync.sync_presenca_siga_task": {"queue": "siga"},
         "app.workers.siga_sync.reconcile_pending_siga_logs_task": {"queue": "siga"},
@@ -62,9 +45,9 @@ celery_app.conf.update(
             "task": "app.workers.tasks.generate_daily_closing_report_task",
             "schedule": crontab(hour=18, minute=0, day_of_week="1-6"),
         },
-        "daily-auto-close-open-entries-19h": {
+        "daily-auto-close-open-entries-2359": {
             "task": "app.workers.tasks.auto_close_open_entries_task",
-            "schedule": crontab(hour=19, minute=0, day_of_week="1-6"),
+            "schedule": crontab(hour=23, minute=59, day_of_week="1-6"),
         },
     },
 )

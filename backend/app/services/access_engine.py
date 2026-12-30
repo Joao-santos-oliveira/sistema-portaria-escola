@@ -520,14 +520,14 @@ async def auto_close_open_school_day_entries(
     db: AsyncSession,
     *,
     target_date: date | None = None,
-    closing_hour: int = 19,
-    closing_minute: int = 0,
-    operator_label: str = "Fechamento Automático 19h",
+    closing_hour: int = 23,
+    closing_minute: int = 59,
+    operator_label: str = "Fechamento Automático 23:59",
 ) -> dict[str, int | str]:
     """
-    Item 1: Fecha automaticamente às 19h os alunos que registraram ENTRADA no dia,
+    Item 1: Fecha automaticamente no fim do dia (23:59) os alunos que registraram ENTRADA no dia,
     mas esqueceram de passar o cartão na saída, gravando um evento `EXIT` auditável
-    com `auto_closed=True` e observação `"Saída não registrada (fechamento automático às 19h)"`.
+    com `auto_closed=True` e observação `"Saída não registrada (fechamento automático às 23:59)"`.
     Totalmente idempotente por `(student_id, target_date)`.
     """
     from datetime import time as dt_time
@@ -609,7 +609,7 @@ async def auto_close_open_school_day_entries(
             forced_direction="EXIT",
             is_manual_entry=False,
             is_ignored=False,
-            observation="Saída não registrada no leitor (fechamento automático às 19h)",
+            observation="Saída não registrada no leitor (fechamento automático às 23:59)",
             operator_name=operator_label,
             is_offline_sync=False,
             recalculated=False,

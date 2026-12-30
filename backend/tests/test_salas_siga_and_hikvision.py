@@ -971,7 +971,7 @@ async def test_approved_day_to_day_school_operations_suite(
     - Item 11: Associação editável de professor titular por turma/disciplina + observação automática
                quando há professor substituto.
     - Item 15: PDF de Fechamento Diário por Turma (`/api/v1/reports/closing-pdf`) gerado e persistido.
-    - Item 16: Relógio do PC da sala errado (> 2 min em leitura online) corrigido pelo horário do servidor.
+    - Item 16: relógio do PC corrigido no frontend (offset via /health).
     - Item 17: Lista de alunos com 3 ou mais esquecimentos de cartão em 30 dias (`/api/v1/analytics/frequent-forgot-cards`).
     """
     await client.post("/api/v1/salas/seed-14", headers=admin_headers)
@@ -1156,26 +1156,6 @@ async def test_approved_day_to_day_school_operations_suite(
     gm_res = scan_gomaker.json()["results"][0]
     assert gm_res["attendance_status"] == "PRESENT"
     assert gm_res["disciplina"] == "Atividade GoMaker"
-
-    # Item 16: Relógio do PC da sala atrasado em 25 minutos numa leitura ONLINE (`is_offline_sync=False`)
-    from datetime import UTC, datetime, timedelta
-
-    skewed_ts = (datetime.now(UTC) - timedelta(minutes=25)).isoformat()
-    scan_skew = await client.post(
-        "/api/v1/salas/leitura",
-        headers=classroom_device_headers,
-        json={
-            "sala_id": "sala-09",
-            "card_uid": "0009070001",
-            "timestamp": skewed_ts,
-            "is_offline_sync": False,
-            "active_turma": "7º Ano EF",
-            "override_disciplina": "Revisão Relógio",
-        },
-    )
-    assert scan_skew.status_code == 200
-    skew_occ = datetime.fromisoformat(scan_skew.json()["results"][0]["occurred_at"])
-    assert abs((datetime.now(UTC) - skew_occ).total_seconds()) < 30
 
     # Item 4: Saída antecipada autorizada na Portaria liberando `BLOCKED_EARLY_EXIT`
     await client.post(

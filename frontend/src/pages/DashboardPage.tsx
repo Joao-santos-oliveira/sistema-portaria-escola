@@ -430,7 +430,7 @@ export function DashboardPage() {
             <button
               onClick={handleCloseOpenEntriesNow}
               disabled={closingDay}
-              title="Encerra manualmente o dia marcando 'Saída não registrada' para quem esqueceu de passar o cartão (também ocorre sozinho às 19h)"
+              title="Encerra manualmente o dia marcando 'Saída não registrada' para quem esqueceu de passar o cartão (também ocorre sozinho às 23:59)"
               className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-all touch-manipulation"
             >
               <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
