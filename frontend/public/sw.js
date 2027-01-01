@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ces-sarom-salas-v4';
+const CACHE_NAME = 'ces-sarom-salas-v5';
 const APP_SHELL = ['/', '/index.html', '/logo-ces.png'];
 
 self.addEventListener('install', (event) => {

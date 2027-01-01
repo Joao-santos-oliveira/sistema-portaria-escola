@@ -1682,14 +1682,30 @@ export function ClassroomsPage({
               </div>
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 pt-1">
-                <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
-                  <span className="font-semibold">Filtrar lista abaixo:</span>
-                  <CustomSelect
-                    className="w-full sm:w-64"
-                    value={chamadaSpecialRoomFilter}
-                    onChange={setChamadaSpecialRoomFilter}
-                    options={specialRoomFilterOptions}
-                  />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold text-slate-700 mr-1">Filtrar por sala:</span>
+                  {[
+                    { code: '', label: 'Todas' },
+                    { code: 'gomaker', label: 'GoMaker' },
+                    { code: 'sala-informatica', label: 'Informática' },
+                    { code: 'sala-artes', label: 'Artes' },
+                  ].map((opt) => {
+                    const active = chamadaSpecialRoomFilter === opt.code;
+                    return (
+                      <button
+                        key={opt.code || 'all'}
+                        type="button"
+                        onClick={() => setChamadaSpecialRoomFilter(opt.code)}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-all touch-manipulation ${
+                          active
+                            ? 'bg-[#14532D] text-white shadow-2xs'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
                 {pendingCount > 0 && (
                   <span className="text-xs font-semibold text-amber-800">
@@ -2286,19 +2302,38 @@ export function ClassroomsPage({
                   />
                 </div>
 
-                <div className="md:col-span-4 space-y-1">
+                <div className="md:col-span-5 space-y-1.5">
                   <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
                     <MapPin className="h-3.5 w-3.5 text-[#14532D]" />
-                    Filtrar por Sala Especial (Info / Artes / GoMaker)
+                    Filtrar por Sala Especial
                   </label>
-                  <CustomSelect
-                    value={gradeSalaFilter}
-                    onChange={setGradeSalaFilter}
-                    options={specialRoomFilterOptions}
-                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { code: '', label: 'Sala da turma' },
+                      { code: 'gomaker', label: 'GoMaker' },
+                      { code: 'sala-informatica', label: 'Informática' },
+                      { code: 'sala-artes', label: 'Artes' },
+                    ].map((opt) => {
+                      const active = gradeSalaFilter === opt.code;
+                      return (
+                        <button
+                          key={opt.code || 'all'}
+                          type="button"
+                          onClick={() => setGradeSalaFilter(opt.code)}
+                          className={`min-h-[38px] rounded-xl px-3 py-1.5 text-xs font-bold transition-all touch-manipulation ${
+                            active
+                              ? 'bg-[#14532D] text-white shadow-xs'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                <div className="md:col-span-3 flex items-center justify-between md:justify-end gap-3 pb-0.5 text-xs text-slate-500">
+                <div className="md:col-span-2 flex items-center justify-between md:justify-end gap-3 pb-0.5 text-xs text-slate-500">
                   <span>
                     <strong className="text-slate-900">{calendarData.totalClasses}</strong>{' '}
                     aulas/semana{' '}
