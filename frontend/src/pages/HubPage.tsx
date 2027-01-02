@@ -206,8 +206,8 @@ export function HubPage() {
           </div>
 
           {/* Linha 2: 4 KPIs Executivos da Escola (contraste reforçado no mobile) */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 pt-3 border-t border-slate-100">
-            <div className="rounded-xl bg-slate-100/80 border border-slate-200 px-3.5 py-3 sm:p-4 flex flex-col justify-between">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 pt-3.5 border-t border-slate-200/80">
+            <div className="rounded-xl bg-slate-100 border border-slate-300/90 sm:bg-slate-100/80 sm:border-slate-200 px-3.5 py-3 sm:p-4 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] sm:text-xs font-bold text-slate-600 truncate">
                   Alunos Ativos
@@ -224,7 +224,7 @@ export function HubPage() {
               </div>
             </div>
 
-            <div className="rounded-xl bg-emerald-50 border border-emerald-300/80 px-3.5 py-3 sm:p-4 flex flex-col justify-between">
+            <div className="rounded-xl bg-emerald-100/75 border border-emerald-400/80 sm:bg-emerald-50 sm:border-emerald-300/80 px-3.5 py-3 sm:p-4 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] sm:text-xs font-bold text-emerald-950 truncate">
                   Na Escola Agora
@@ -241,7 +241,7 @@ export function HubPage() {
               </div>
             </div>
 
-            <div className="rounded-xl bg-slate-100/80 border border-slate-200 px-3.5 py-3 sm:p-4 flex flex-col justify-between">
+            <div className="rounded-xl bg-slate-100 border border-slate-300/90 sm:bg-slate-100/80 sm:border-slate-200 px-3.5 py-3 sm:p-4 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] sm:text-xs font-bold text-slate-600 truncate">
                   Leituras em Sala
@@ -258,7 +258,7 @@ export function HubPage() {
               </div>
             </div>
 
-            <div className="rounded-xl bg-slate-100/80 border border-slate-200 px-3.5 py-3 sm:p-4 flex flex-col justify-between">
+            <div className="rounded-xl bg-slate-100 border border-slate-300/90 sm:bg-slate-100/80 sm:border-slate-200 px-3.5 py-3 sm:p-4 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] sm:text-xs font-bold text-slate-600 truncate">
                   Diário SIGA
