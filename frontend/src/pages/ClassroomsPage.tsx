@@ -134,7 +134,7 @@ const SPECIAL_SHARED_ROOMS = [
     codigo: 'sala-artes',
     nome: 'Sala de Artes',
     filterLabel: 'Sala de Artes',
-    keywords: ['artes'],
+    keywords: ['artes', 'arte'],
   },
 ] as const;
 
