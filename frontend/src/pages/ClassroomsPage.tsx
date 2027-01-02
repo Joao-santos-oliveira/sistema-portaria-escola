@@ -1271,6 +1271,12 @@ export function ClassroomsPage({
     });
 
     const slotMap = new Map<string, { inicio: string; fim: string }>();
+    if (gradeSalaFilter) {
+      // Ao filtrar por sala especial, mantém o calendário semanal inteiro (todos os 6 horários padrão)
+      for (const s of DEFAULT_MORNING_SLOTS) {
+        slotMap.set(`${s.inicio}-${s.fim}`, { inicio: s.inicio, fim: s.fim });
+      }
+    }
     for (const g of filtered) {
       const ini = g.hora_inicio.slice(0, 5);
       const fim = g.hora_fim.slice(0, 5);
@@ -2469,13 +2475,15 @@ export function ClassroomsPage({
                                       <span
                                         className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-semibold ${pal.pill}`}
                                       >
-                                        {SPECIAL_SHARED_ROOMS.find((sp) =>
-                                          matchesSpecialRoomFilter(
-                                            sp.codigo,
-                                            g.sala_codigo,
-                                            g.sala_nome
-                                          )
-                                        )?.filterLabel || g.turma}
+                                        {gradeSalaFilter
+                                          ? g.turma
+                                          : SPECIAL_SHARED_ROOMS.find((sp) =>
+                                              matchesSpecialRoomFilter(
+                                                sp.codigo,
+                                                g.sala_codigo,
+                                                g.sala_nome
+                                              )
+                                            )?.filterLabel || g.turma}
                                       </span>
                                     </div>
                                   </div>
@@ -2623,13 +2631,15 @@ export function ClassroomsPage({
                                               <span
                                                 className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-semibold ${pal.pill}`}
                                               >
-                                                {SPECIAL_SHARED_ROOMS.find((sp) =>
-                                                  matchesSpecialRoomFilter(
-                                                    sp.codigo,
-                                                    g.sala_codigo,
-                                                    g.sala_nome
-                                                  )
-                                                )?.filterLabel || g.turma}
+                                                {gradeSalaFilter
+                                                  ? g.turma
+                                                  : SPECIAL_SHARED_ROOMS.find((sp) =>
+                                                      matchesSpecialRoomFilter(
+                                                        sp.codigo,
+                                                        g.sala_codigo,
+                                                        g.sala_nome
+                                                      )
+                                                    )?.filterLabel || g.turma}
                                               </span>
                                             </div>
                                           </div>
