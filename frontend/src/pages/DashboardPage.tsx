@@ -66,8 +66,9 @@ export function DashboardPage() {
   const [searching, setSearching] = useState(false);
   const [submittingId, setSubmittingId] = useState<number | null>(null);
 
-  // Filtro leve dentro da aba "Presentes"
+  // Filtro leve dentro da aba "Presentes" e "Passagens recentes"
   const [presentFilter, setPresentFilter] = useState('');
+  const [feedFilter, setFeedFilter] = useState('');
 
   // Modal minimalista para cadastrar aluno novo na portaria
   const [showNewModal, setShowNewModal] = useState(false);
@@ -375,6 +376,17 @@ export function DashboardPage() {
       s.full_name.toLowerCase().includes(presentFilter.toLowerCase()) ||
       s.grade_class.toLowerCase().includes(presentFilter.toLowerCase())
   );
+
+  const feedTerm = feedFilter.trim().toLowerCase();
+  const filteredFeed = (data?.recent_events || []).filter((ev) => {
+    if (!feedTerm) return true;
+    return (
+      (ev.student_name || '').toLowerCase().includes(feedTerm) ||
+      (ev.grade_class || '').toLowerCase().includes(feedTerm) ||
+      (ev.enrollment_code || '').toLowerCase().includes(feedTerm) ||
+      ev.card_uid.toLowerCase().includes(feedTerm)
+    );
+  });
 
   const mainDevice = data?.devices?.[0];
 
@@ -707,6 +719,28 @@ export function DashboardPage() {
             </button>
           </div>
 
+          {activeTab === 'feed' && (
+            <div className="relative w-full sm:w-64">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={feedFilter}
+                onChange={(e) => setFeedFilter(e.target.value)}
+                placeholder="Buscar aluno p/ observação..."
+                className="w-full min-h-[40px] sm:min-h-0 rounded-xl border border-slate-200 pl-8 pr-8 py-2 sm:py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-400 focus:outline-none"
+              />
+              {feedFilter && (
+                <button
+                  type="button"
+                  onClick={() => setFeedFilter('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           {activeTab === 'present' && (
             <input
               type="text"
@@ -721,15 +755,17 @@ export function DashboardPage() {
         {/* ABA 1: PASSAGENS RECENTES */}
         {activeTab === 'feed' && (
           <>
-            {!data || data.recent_events.length === 0 ? (
+            {!data || filteredFeed.length === 0 ? (
               <div className="py-14 px-4 text-center text-sm text-slate-400">
-                Nenhuma passagem registrada hoje até o momento.
+                {feedTerm
+                  ? `Nenhuma passagem encontrada para "${feedFilter}".`
+                  : 'Nenhuma passagem registrada hoje até o momento.'}
               </div>
             ) : (
               <>
                 {/* VISÃO MOBILE (< md): Cards de Passagem com Ações 100% Acessíveis ao Toque */}
                 <div className="md:hidden divide-y divide-slate-100">
-                  {data.recent_events.map((ev) => (
+                  {filteredFeed.map((ev) => (
                     <div
                       key={ev.id}
                       className={`p-4 space-y-2.5 ${
@@ -819,7 +855,7 @@ export function DashboardPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-sm">
-                      {data.recent_events.map((ev) => (
+                      {filteredFeed.map((ev) => (
                         <tr
                           key={ev.id}
                           className={`group hover:bg-slate-50/60 transition-colors ${
